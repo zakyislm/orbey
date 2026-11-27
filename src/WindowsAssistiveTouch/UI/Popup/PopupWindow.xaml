@@ -1,0 +1,21 @@
+<Window x:Class="WindowsAssistiveTouch.UI.Popup.PopupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        SizeToContent="WidthAndHeight"
+        ResizeMode="NoResize"
+        Deactivated="OnDeactivated">
+    <Grid x:Name="RootLayer">
+        <Border x:Name="GlassShell"
+                CornerRadius="16"
+                BorderThickness="1"
+                Padding="14"
+                Background="Transparent">
+            <UniformGrid x:Name="TilesGrid" Columns="3" />
+        </Border>
+    </Grid>
+</Window>
