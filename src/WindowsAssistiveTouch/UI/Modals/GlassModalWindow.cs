@@ -38,7 +38,7 @@ public class GlassModalWindow : Window
 
         KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape) Hide();
+            if (e.Key == Key.Escape) HideSmooth();
         };
     }
 
@@ -53,6 +53,10 @@ public class GlassModalWindow : Window
         {
             GlassBackdrop.SetBlur(SettingsService.Current.GlassBlur);
         }
+
+        bool isLight = EffectiveIsLight;
+        Resources["ScrollThumbBrush"] = ModalChromeBuilder.ScrollThumb(isLight);
+        Resources["ScrollThumbHoverBrush"] = ModalChromeBuilder.ScrollThumbHover(isLight);
     }
 
     protected Grid WrapWithGlassBackdrop(UIElement foregroundShell)
@@ -67,7 +71,7 @@ public class GlassModalWindow : Window
         return layer;
     }
 
-    public void ShowNearAnchor(Window anchor)
+    public void ShowNearAnchor(Window anchor, bool activate = true)
     {
         bool isGlass = !string.Equals(SettingsService.Current.SurfaceStyle, "Solid", StringComparison.OrdinalIgnoreCase);
         GlassBackdrop.IsEnabled = isGlass;
@@ -97,18 +101,44 @@ public class GlassModalWindow : Window
         }
 
         ApplyGlassTheme();
+        ShowActivated = activate;
+        bool wasVisible = IsVisible && Equals(Tag, "open");
+        if (!wasVisible && Content is UIElement prepEl)
+        {
+            Theme.MotionHelper.PrepareModalPopIn(this, prepEl);
+        }
         Show();
         WindowPositionHelper.PlaceNearAnchor(this, anchor);
-        Activate();
+        if (!wasVisible && Content is UIElement rootEl)
+        {
+            Theme.MotionHelper.PlayModalPopIn(this, rootEl);
+        }
+        if (activate) Activate();
+    }
+
+    public event Action? ClosingStarted;
+
+    public void HideSmooth(Action? onHidden = null)
+    {
+        ClosingStarted?.Invoke();
+        if (Content is UIElement rootEl)
+        {
+            Theme.MotionHelper.HideSmooth(this, rootEl, onHidden);
+        }
+        else
+        {
+            Hide();
+            onHidden?.Invoke();
+        }
     }
 
     protected void HandleBackClick()
     {
-        Hide();
+        HideSmooth();
         OnBackToPopup();
     }
 
-    protected void HandleCloseClick() => Hide();
+    protected void HandleCloseClick() => HideSmooth();
 
     protected void BeginWindowDrag(MouseButtonEventArgs e)
     {

@@ -23,11 +23,23 @@ public partial class OrbWindow : Window
     private double _windowStartLeft;
     private double _windowStartTop;
 
+    public event Action? FileDragOverOrb;
+
     public OrbWindow(SettingsService settingsService, Action onTogglePopup)
     {
         InitializeComponent();
         _settingsService = settingsService;
         _onTogglePopup = onTogglePopup;
+        AllowDrop = true;
+        DragEnter += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop) && !Modals.DropShelfModalWindow.IsInternalDragOut)
+            {
+                e.Effects = DragDropEffects.Copy;
+                FileDragOverOrb?.Invoke();
+            }
+            e.Handled = true;
+        };
 
         _idleTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _idleTimer.Tick += (_, _) =>
@@ -133,6 +145,7 @@ public partial class OrbWindow : Window
         _dragStartDip = GetCursorDip();
         _windowStartLeft = Left;
         _windowStartTop = Top;
+        Theme.MotionHelper.AnimateOrbScale(OrbSurface, 0.88, 90);
         OrbRoot.CaptureMouse();
     }
 
@@ -160,6 +173,7 @@ public partial class OrbWindow : Window
     {
         if (!_isDragging) return;
         _isDragging = false;
+        Theme.MotionHelper.AnimateOrbScale(OrbSurface, 1.0, 180);
         OrbRoot.ReleaseMouseCapture();
 
         if (!_movedDuringDrag)

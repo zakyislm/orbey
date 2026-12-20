@@ -10,11 +10,15 @@ public sealed class StagedFileItem
     public string FileName { get; set; } = string.Empty;
     public string StagedPath { get; set; } = string.Empty;
     public long SizeBytes { get; set; }
+    public bool IsDirectory { get; set; }
+    public bool IsStagedCopy { get; set; } = true;
     public DateTime AddedAt { get; set; } = DateTime.Now;
 
-    public string SizeLabel => SizeBytes >= 1024 * 1024
-        ? $"{SizeBytes / (1024.0 * 1024.0):0.1} MB"
-        : $"{Math.Max(1, SizeBytes / 1024.0):0} KB";
+    public string SizeLabel => IsDirectory
+        ? "Folder"
+        : (SizeBytes >= 1024 * 1024
+            ? $"{SizeBytes / (1024.0 * 1024.0):0.1} MB"
+            : $"{Math.Max(1, SizeBytes / 1024.0):0} KB");
 }
 
 public sealed class DropShelfService : IDisposable
@@ -36,7 +40,7 @@ public sealed class DropShelfService : IDisposable
         if (_settingsService.Current.DropShelf.KeepAfterShutdown)
         {
             var saved = _store.LoadOrDefault<List<StagedFileItem>>(_manifestPath);
-            _items.AddRange(saved.Where(i => File.Exists(i.StagedPath)));
+            _items.AddRange(saved.Where(i => i.IsDirectory ? Directory.Exists(i.StagedPath) : File.Exists(i.StagedPath)));
         }
     }
 
@@ -52,7 +56,31 @@ public sealed class DropShelfService : IDisposable
         foreach (var src in sourcePaths)
         {
             if (_items.Count >= maxFiles) break;
-            if (string.IsNullOrWhiteSpace(src) || !File.Exists(src)) continue;
+            if (string.IsNullOrWhiteSpace(src)) continue;
+
+            if (Directory.Exists(src))
+            {
+                var di = new DirectoryInfo(src);
+                if (_items.Any(i => i.IsDirectory && string.Equals(i.StagedPath, di.FullName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                _items.Insert(0, new StagedFileItem
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    FileName = di.Name,
+                    StagedPath = di.FullName,
+                    SizeBytes = 0,
+                    IsDirectory = true,
+                    IsStagedCopy = false,
+                    AddedAt = DateTime.Now
+                });
+                added++;
+                continue;
+            }
+
+            if (!File.Exists(src)) continue;
 
             var fi = new FileInfo(src);
             if (fi.Length > maxBytes) continue;
@@ -68,6 +96,8 @@ public sealed class DropShelfService : IDisposable
                     FileName = fi.Name,
                     StagedPath = dest,
                     SizeBytes = fi.Length,
+                    IsDirectory = false,
+                    IsStagedCopy = true,
                     AddedAt = DateTime.Now
                 });
                 added++;
@@ -91,7 +121,10 @@ public sealed class DropShelfService : IDisposable
         var item = _items.FirstOrDefault(i => i.Id == id);
         if (item is null) return;
         _items.Remove(item);
-        try { if (File.Exists(item.StagedPath)) File.Delete(item.StagedPath); } catch { }
+        if (item.IsStagedCopy && !item.IsDirectory)
+        {
+            try { if (File.Exists(item.StagedPath)) File.Delete(item.StagedPath); } catch { }
+        }
         Save();
         ItemsChanged?.Invoke();
     }
@@ -100,7 +133,10 @@ public sealed class DropShelfService : IDisposable
     {
         foreach (var item in _items)
         {
-            try { if (File.Exists(item.StagedPath)) File.Delete(item.StagedPath); } catch { }
+            if (item.IsStagedCopy && !item.IsDirectory)
+            {
+                try { if (File.Exists(item.StagedPath)) File.Delete(item.StagedPath); } catch { }
+            }
         }
         _items.Clear();
         Save();

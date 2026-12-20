@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using Microsoft.Win32;
 using WindowsAssistiveTouch.Core.Features;
@@ -23,13 +24,14 @@ public sealed class SettingsModalWindow : GlassModalWindow
     private readonly ScrollViewer _rightScroll = new();
     private readonly StackPanel _contentHost = new();
     private string _activeSection = "Appearance";
+    private bool _renderedIsLight;
     private bool _voskEnDownloading;
     private int _voskEnProgressPct;
 
     private static readonly string[] Sections =
     [
         "Appearance", "Screenshot", "Clipboard", "Performance",
-        "DropShelf", "Voice-to-Text", "Screen Record", "Zoom In-Out",
+        "Drops", "Voice-to-Text", "Screen Record", "Zoom In-Out",
         "Lyrics Modal", "System"
     ];
 
@@ -102,10 +104,11 @@ public sealed class SettingsModalWindow : GlassModalWindow
     private void Rebuild()
     {
         bool isLight = IsLight;
+        _renderedIsLight = isLight;
         _shell.Background = ModalChromeBuilder.ResolveShellSurface(SettingsService.Current, isLight);
         _shell.BorderBrush = ModalChromeBuilder.GlassRimBrush(isLight);
         _sideBorder.Background = new SolidColorBrush(isLight
-            ? Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)
+            ? Color.FromArgb(0x0B, 0x11, 0x11, 0x16)
             : Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF));
         _sideBorder.BorderBrush = new SolidColorBrush(isLight
             ? Color.FromArgb(0x1F, 0x11, 0x11, 0x16)
@@ -155,9 +158,11 @@ public sealed class SettingsModalWindow : GlassModalWindow
 
             item.MouseLeftButtonUp += (_, _) =>
             {
+                if (_activeSection == sec) return;
                 _activeSection = sec;
                 _rightScroll.ScrollToTop();
                 Rebuild();
+                Theme.MotionHelper.PlayContentFadeSlide(_contentHost);
             };
             _sidebar.Children.Add(item);
         }
@@ -175,12 +180,7 @@ public sealed class SettingsModalWindow : GlassModalWindow
         {
             case "Appearance":
                 bool isSolid = string.Equals(s.SurfaceStyle, "Solid", StringComparison.OrdinalIgnoreCase);
-                AddSegmentedRow("Surface", ["Liquid Glass", "Solid"], isSolid ? "Solid" : "Liquid Glass", val =>
-                {
-                    s.SurfaceStyle = val == "Solid" ? "Solid" : "Glass";
-                    SaveAndNotify();
-                    ApplyGlassTheme();
-                }, isLight);
+                _contentHost.Children.Add(BuildSurfaceRow(s, isLight));
 
                 if (!isSolid)
                 {
@@ -206,28 +206,9 @@ public sealed class SettingsModalWindow : GlassModalWindow
                         SaveAndNotify();
                         ApplyGlassTheme();
                     }, isLight);
-
-                    AddContinuousSliderRow(
-                        "Opacity", "20%", "100%", s.SolidOpacity, 0.20, 1.0,
-                        onDrag: v =>
-                        {
-                            s.SolidOpacity = v;
-                            _shell.Background = ModalChromeBuilder.ResolveShellSurface(s, IsLight);
-                        },
-                        onCommit: v =>
-                        {
-                            s.SolidOpacity = v;
-                            SaveAndNotify();
-                        },
-                        isLight);
                 }
 
-                AddSteppedSliderRow("Idle opacity", $"{(int)Math.Round(s.IdleOpacity * 100)}%", [30, 50, 70, 85, 100], ["30%", "50%", "70%", "85%", "100%"], Math.Round(s.IdleOpacity * 100), v =>
-                {
-                    s.IdleOpacity = v / 100.0;
-                    SaveAndNotify();
-                }, isLight);
-                AddToggleRow("Snap to edge", null, s.SnapToEdge, v => { s.SnapToEdge = v; SaveAndNotify(); }, isLight);
+                AddAppearanceBottomRows(s, isSolid, isLight);
                 break;
 
             case "Screenshot":
@@ -265,9 +246,10 @@ public sealed class SettingsModalWindow : GlassModalWindow
                 AddToggleRow("Top applications", null, s.Performance.ShowTopApplication, v => { s.Performance.ShowTopApplication = v; SaveAndNotify(); }, isLight);
                 break;
 
-            case "DropShelf":
+            case "Drops":
                 AddEnableAndNotif(FeatureId.DropShelf, s.DropShelf.Enabled, s.DropShelf.Notification,
                     v => s.DropShelf.Enabled = v, v => s.DropShelf.Notification = v, isLight);
+                AddToggleRow("Drag Detector", "Auto-open when dragging files or folders", s.DropShelf.DragDetector, v => { s.DropShelf.DragDetector = v; SaveAndNotify(); }, isLight);
                 AddSegmentedRow("File types", ["All Files", "Custom"], s.DropShelf.AllowedFileTypes, v => { s.DropShelf.AllowedFileTypes = v; SaveAndNotify(); }, isLight);
                 AddSteppedSliderRow("Max file size", $"{s.DropShelf.MaxFileSizeMb} MB", [1, 5, 10], ["1 MB", "5 MB", "10 MB"], s.DropShelf.MaxFileSizeMb, v => { s.DropShelf.MaxFileSizeMb = (int)v; SaveAndNotify(); }, isLight);
                 AddSteppedSliderRow("Max files", $"{s.DropShelf.MaxHeldFiles} files", [1, 3, 5, 8], ["1", "3", "5", "8"], s.DropShelf.MaxHeldFiles, v => { s.DropShelf.MaxHeldFiles = (int)v; SaveAndNotify(); }, isLight);
@@ -418,6 +400,18 @@ public sealed class SettingsModalWindow : GlassModalWindow
         Grid.SetColumn(labels, 0);
         grid.Children.Add(labels);
 
+        bool currentVal = value;
+        var knobSlide = new TranslateTransform(currentVal ? 16 : 0, 0);
+        var knob = new Ellipse
+        {
+            Width = 16,
+            Height = 16,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            RenderTransform = knobSlide,
+            Fill = currentVal ? ModalChromeBuilder.AccentText(isLight) : ModalChromeBuilder.TextPrimary(isLight)
+        };
+
         var sw = new Border
         {
             Width = 36,
@@ -426,21 +420,26 @@ public sealed class SettingsModalWindow : GlassModalWindow
             Padding = new Thickness(2),
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center,
-            Background = value
+            Background = currentVal
                 ? ModalChromeBuilder.AccentFill(isLight)
                 : ModalChromeBuilder.SurfaceHover(isLight),
-            Child = new Ellipse
-            {
-                Width = 16,
-                Height = 16,
-                HorizontalAlignment = value ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-                Fill = value ? ModalChromeBuilder.AccentText(isLight) : ModalChromeBuilder.TextPrimary(isLight)
-            }
+            Child = knob
         };
         sw.MouseLeftButtonUp += (_, _) =>
         {
-            onChanged(!value);
-            BuildSectionContent(IsLight);
+            currentVal = !currentVal;
+            sw.Background = currentVal
+                ? ModalChromeBuilder.AccentFill(isLight)
+                : ModalChromeBuilder.SurfaceHover(isLight);
+            knob.Fill = currentVal
+                ? ModalChromeBuilder.AccentText(isLight)
+                : ModalChromeBuilder.TextPrimary(isLight);
+
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var slideAnim = new DoubleAnimation(currentVal ? 16 : 0, TimeSpan.FromMilliseconds(155)) { EasingFunction = ease };
+            bool committed = currentVal;
+            slideAnim.Completed += (_, _) => onChanged(committed);
+            knobSlide.BeginAnimation(TranslateTransform.XProperty, slideAnim);
         };
         Grid.SetColumn(sw, 1);
         grid.Children.Add(sw);
@@ -449,7 +448,82 @@ public sealed class SettingsModalWindow : GlassModalWindow
         _contentHost.Children.Add(row);
     }
 
+    private Border BuildSurfaceRow(AppSettings s, bool isLight)
+    {
+        bool isSolid = string.Equals(s.SurfaceStyle, "Solid", StringComparison.OrdinalIgnoreCase);
+        return CreateSegmentedRow("Surface", ["Liquid Glass", "Solid"], isSolid ? "Solid" : "Liquid Glass", val =>
+        {
+            s.SurfaceStyle = val == "Solid" ? "Solid" : "Glass";
+            SaveAndNotify();
+            ApplyGlassTheme();
+        }, isLight);
+    }
+
+    private void AddAppearanceBottomRows(AppSettings s, bool isSolid, bool isLight)
+    {
+        if (isSolid)
+        {
+            AddContinuousSliderRow(
+                "Opacity", "20%", "100%", s.SolidOpacity, 0.20, 1.0,
+                onDrag: v =>
+                {
+                    s.SolidOpacity = v;
+                    _shell.Background = ModalChromeBuilder.ResolveShellSurface(s, IsLight);
+                },
+                onCommit: v =>
+                {
+                    s.SolidOpacity = v;
+                    SaveAndNotify();
+                },
+                isLight);
+        }
+
+        AddSteppedSliderRow("Idle opacity", $"{(int)Math.Round(s.IdleOpacity * 100)}%", [30, 50, 70, 85, 100], ["30%", "50%", "70%", "85%", "100%"], Math.Round(s.IdleOpacity * 100), v =>
+        {
+            s.IdleOpacity = v / 100.0;
+            SaveAndNotify();
+        }, isLight);
+        AddToggleRow("Snap to edge", null, s.SnapToEdge, v => { s.SnapToEdge = v; SaveAndNotify(); }, isLight);
+    }
+
+    private void ApplyLiveContrastDuringColorDrag(bool isLight, Border colorRow, Action<bool> updateColorRowBrushes)
+    {
+        _renderedIsLight = isLight;
+        _shell.BorderBrush = ModalChromeBuilder.GlassRimBrush(isLight);
+        _sideBorder.Background = new SolidColorBrush(isLight
+            ? Color.FromArgb(0x0B, 0x11, 0x11, 0x16)
+            : Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF));
+        _sideBorder.BorderBrush = new SolidColorBrush(isLight
+            ? Color.FromArgb(0x1F, 0x11, 0x11, 0x16)
+            : Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
+        Resources["ScrollThumbBrush"] = ModalChromeBuilder.ScrollThumb(isLight);
+        Resources["ScrollThumbHoverBrush"] = ModalChromeBuilder.ScrollThumbHover(isLight);
+
+        BuildSidebar(isLight);
+        _headerHost.Child = ModalChromeBuilder.BuildHeader(
+            _activeSection, HandleBackClick, HandleCloseClick, BeginWindowDrag, isLight);
+        updateColorRowBrushes(isLight);
+
+        int colorIdx = _contentHost.Children.IndexOf(colorRow);
+        if (colorIdx >= 0)
+        {
+            for (int i = _contentHost.Children.Count - 1; i >= 0; i--)
+            {
+                if (i != colorIdx) _contentHost.Children.RemoveAt(i);
+            }
+
+            var s = SettingsService.Current;
+            _contentHost.Children.Insert(0, BuildSurfaceRow(s, isLight));
+            AddAppearanceBottomRows(s, isSolid: true, isLight);
+        }
+    }
+
     private void AddSegmentedRow(string title, string[] options, string active, Action<string> onSelect, bool isLight)
+    {
+        _contentHost.Children.Add(CreateSegmentedRow(title, options, active, onSelect, isLight));
+    }
+
+    private Border CreateSegmentedRow(string title, string[] options, string active, Action<string> onSelect, bool isLight)
     {
         var row = new Border
         {
@@ -482,7 +556,7 @@ public sealed class SettingsModalWindow : GlassModalWindow
         Grid.SetColumn(seg, 1);
         grid.Children.Add(seg);
         row.Child = grid;
-        _contentHost.Children.Add(row);
+        return row;
     }
 
     private void AddColorPickerRow(string title, string currentHex, Action<string> onSelectHex, bool isLight)
@@ -503,14 +577,15 @@ public sealed class SettingsModalWindow : GlassModalWindow
 
         var stack = new StackPanel();
         var top = new Grid { Margin = new Thickness(0, 0, 0, 8) };
-        top.Children.Add(new TextBlock
+        var titleTb = new TextBlock
         {
             Text = title,
             Foreground = ModalChromeBuilder.TextPrimary(isLight),
             FontSize = 11.5,
             FontWeight = FontWeights.Medium,
             VerticalAlignment = VerticalAlignment.Center
-        });
+        };
+        top.Children.Add(titleTb);
 
         var rightTop = new StackPanel
         {
@@ -573,7 +648,9 @@ public sealed class SettingsModalWindow : GlassModalWindow
         {
             Width = 14,
             Height = 14,
-            Stroke = Brushes.White,
+            Stroke = ThemeHelper.IsLightColor(startColor)
+                ? new SolidColorBrush(Color.FromRgb(0x11, 0x11, 0x16))
+                : Brushes.White,
             StrokeThickness = 2,
             Fill = new SolidColorBrush(startColor),
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -643,15 +720,48 @@ public sealed class SettingsModalWindow : GlassModalWindow
         });
         hueGrid.Children.Add(hueThumb);
 
-        void SyncVisuals(bool liveApply)
+        var swatchBorders = new List<(Border Swatch, string Hex)>();
+        bool updatingHex = false;
+
+        void UpdateColorRowBrushes(bool light)
+        {
+            row.Background = ModalChromeBuilder.SurfaceRow(light);
+            row.BorderBrush = ModalChromeBuilder.GlassCardRim(light);
+            titleTb.Foreground = ModalChromeBuilder.TextPrimary(light);
+            previewDot.BorderBrush = ModalChromeBuilder.GlassCardRim(light);
+            hexBox.Foreground = ModalChromeBuilder.TextPrimary(light);
+            hexBox.CaretBrush = ModalChromeBuilder.TextPrimary(light);
+            hexWrap.Background = ModalChromeBuilder.SurfaceHover(light);
+            hexWrap.BorderBrush = ModalChromeBuilder.GlassCardRim(light);
+            svClip.BorderBrush = ModalChromeBuilder.GlassCardRim(light);
+
+            string activeHex = SettingsService.Current.SolidColorHex;
+            foreach (var (swBorder, swHex) in swatchBorders)
+            {
+                bool isSel = string.Equals(swHex, activeHex, StringComparison.OrdinalIgnoreCase);
+                swBorder.BorderBrush = isSel ? ModalChromeBuilder.AccentFill(light) : ModalChromeBuilder.GlassCardRim(light);
+                swBorder.BorderThickness = new Thickness(isSel ? 2 : 1);
+            }
+        }
+
+        void SyncVisuals(bool liveApply, bool syncHexBox = true)
         {
             var picked = ThemeHelper.HsvToRgb(hue, sat, val);
             string hex = ThemeHelper.ToHex(picked);
 
             svBase.Background = new SolidColorBrush(ThemeHelper.HsvToRgb(hue, 1, 1));
             svReticle.Fill = new SolidColorBrush(picked);
+            svReticle.Stroke = ThemeHelper.IsLightColor(picked)
+                ? new SolidColorBrush(Color.FromRgb(0x11, 0x11, 0x16))
+                : Brushes.White;
             previewDot.Background = new SolidColorBrush(picked);
-            hexBox.Text = hex;
+
+            if (syncHexBox)
+            {
+                updatingHex = true;
+                hexBox.Text = hex;
+                updatingHex = false;
+            }
 
             if (svGrid.ActualWidth > 14 && svGrid.ActualHeight > 14)
             {
@@ -670,7 +780,12 @@ public sealed class SettingsModalWindow : GlassModalWindow
             {
                 var s = SettingsService.Current;
                 s.SolidColorHex = hex;
-                _shell.Background = ModalChromeBuilder.ResolveShellSurface(s, IsLight);
+                bool nowIsLight = ThemeHelper.IsLightColor(picked);
+                _shell.Background = ModalChromeBuilder.ResolveShellSurface(s, nowIsLight);
+                if (nowIsLight != _renderedIsLight)
+                {
+                    ApplyLiveContrastDuringColorDrag(nowIsLight, row, UpdateColorRowBrushes);
+                }
             }
         }
 
@@ -716,6 +831,24 @@ public sealed class SettingsModalWindow : GlassModalWindow
             e.Handled = true;
         };
 
+        hexBox.TextChanged += (_, _) =>
+        {
+            if (updatingHex) return;
+            string raw = hexBox.Text.Trim();
+            if (!raw.StartsWith('#')) raw = "#" + raw;
+            if (raw.Length == 7)
+            {
+                try
+                {
+                    if (ColorConverter.ConvertFromString(raw) is Color parsed)
+                    {
+                        (hue, sat, val) = ThemeHelper.RgbToHsv(parsed);
+                        SyncVisuals(liveApply: true, syncHexBox: false);
+                    }
+                }
+                catch { }
+            }
+        };
         hexBox.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter)
@@ -758,6 +891,7 @@ public sealed class SettingsModalWindow : GlassModalWindow
             };
             string picked = hex;
             swatch.MouseLeftButtonUp += (_, _) => onSelectHex(picked);
+            swatchBorders.Add((swatch, hex));
             swatchPanel.Children.Add(swatch);
         }
         stack.Children.Add(swatchPanel);

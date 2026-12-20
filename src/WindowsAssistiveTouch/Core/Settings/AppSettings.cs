@@ -43,6 +43,7 @@ public sealed class DropShelfSettings
 {
     public bool Enabled { get; set; } = true;
     public bool Notification { get; set; } = true;
+    public bool DragDetector { get; set; } = true;
     public string AllowedFileTypes { get; set; } = "All Files"; // All Files, Custom
     public int MaxFileSizeMb { get; set; } = 5; // 1, 5, 10
     public int MaxHeldFiles { get; set; } = 5; // 1, 3, 5, 8

@@ -27,8 +27,14 @@ public static class ThemeHelper
 
     public static bool IsLightColor(Color c)
     {
-        double luminance = (0.299 * c.R) + (0.587 * c.G) + (0.114 * c.B);
-        return luminance > 155;
+        static double Linearize(byte channel)
+        {
+            double s = channel / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+
+        double luminance = (0.2126 * Linearize(c.R)) + (0.7152 * Linearize(c.G)) + (0.0722 * Linearize(c.B));
+        return luminance > 0.34;
     }
 
     public static (double H, double S, double V) RgbToHsv(Color c)

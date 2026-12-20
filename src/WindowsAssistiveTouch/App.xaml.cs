@@ -18,6 +18,7 @@ public partial class App : Application
     private FeatureRegistry? _registry;
     private ClipboardHistoryService? _clipboardService;
     private DropShelfService? _dropShelfService;
+    private GlobalDragMonitor? _dragMonitor;
     private OrbWindow? _orbWindow;
     private PopupWindow? _popupWindow;
     private ModalRouter? _modalRouter;
@@ -43,6 +44,7 @@ public partial class App : Application
 
         _popupWindow = new PopupWindow(_registry, _settingsService);
         _orbWindow = new OrbWindow(_settingsService, TogglePopup);
+        _orbWindow.FileDragOverOrb += () => _modalRouter?.AutoOpenDropShelfForDrag();
         _modalRouter = new ModalRouter(
             _settingsService,
             _registry,
@@ -60,6 +62,10 @@ public partial class App : Application
             },
             onRecordingStateChanged: isRecording => _orbWindow?.SetRecordingIndicator(isRecording),
             onExitApp: Shutdown);
+
+        _dragMonitor = new GlobalDragMonitor(_settingsService);
+        _dragMonitor.FileDragStarted += () => _modalRouter?.AutoOpenDropShelfForDrag();
+        _dragMonitor.FileDragEnded += () => _modalRouter?.HandleFileDragEnded();
 
         if (_settingsService.Current.EnableAssistiveTouch)
         {
@@ -92,10 +98,18 @@ public partial class App : Application
             }
         }
 
-        if (_popupWindow.IsVisible)
-            _popupWindow.Hide();
+        if (_popupWindow.IsEffectivelyOpen)
+        {
+            _popupWindow.HideSmooth();
+        }
+        else if (Environment.TickCount64 - _popupWindow.LastClosedTick < 280)
+        {
+            return;
+        }
         else
+        {
             ShowPopup();
+        }
     }
 
     private void ShowPopup()
@@ -111,6 +125,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _dragMonitor?.Dispose();
         _modalRouter?.CloseAll();
         _clipboardService?.Dispose();
         _dropShelfService?.Dispose();

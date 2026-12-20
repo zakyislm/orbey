@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Threading;
 using WindowsAssistiveTouch.Core.Features;
 using WindowsAssistiveTouch.Core.Settings;
 using WindowsAssistiveTouch.Features.Clipboard;
@@ -52,20 +53,21 @@ public sealed class ModalRouter
         {
             if (existingId != id && existingId != FeatureId.Lyrics && win.IsVisible)
             {
-                win.Hide();
+                win.HideSmooth();
             }
         }
 
         if (!_modals.TryGetValue(id, out var modal))
         {
             modal = CreateModal(id);
-            modal.IsVisibleChanged += (_, _) => SyncActiveState(id, modal.IsVisible);
+            modal.IsVisibleChanged += (_, _) => SyncActiveState(id, modal.IsVisible && !Equals(modal.Tag, "closing"));
+            modal.ClosingStarted += () => SyncActiveState(id, false);
             _modals[id] = modal;
         }
 
         if (id == FeatureId.Lyrics && modal.IsVisible)
         {
-            modal.Hide();
+            modal.HideSmooth();
             return;
         }
 
@@ -77,8 +79,54 @@ public sealed class ModalRouter
         {
             voiceWin.CaptureTargetWindow(_getLastExternalHwnd());
         }
+        else if (modal is DropShelfModalWindow dropWin)
+        {
+            dropWin.AutoOpenedByDrag = false;
+            dropWin.DroppedDuringAutoOpen = false;
+        }
 
         modal.ShowNearAnchor(_getAnchor());
+    }
+
+    public void AutoOpenDropShelfForDrag()
+    {
+        if (!_settingsService.Current.DropShelf.Enabled || !_settingsService.Current.DropShelf.DragDetector) return;
+
+        if (!_modals.TryGetValue(FeatureId.DropShelf, out var modal))
+        {
+            modal = CreateModal(FeatureId.DropShelf);
+            modal.IsVisibleChanged += (_, _) => SyncActiveState(FeatureId.DropShelf, modal.IsVisible && !Equals(modal.Tag, "closing"));
+            modal.ClosingStarted += () => SyncActiveState(FeatureId.DropShelf, false);
+            _modals[FeatureId.DropShelf] = modal;
+        }
+
+        if (modal.IsVisible) return;
+
+        if (modal is DropShelfModalWindow dropWin)
+        {
+            dropWin.AutoOpenedByDrag = true;
+            dropWin.DroppedDuringAutoOpen = false;
+        }
+
+        modal.ShowNearAnchor(_getAnchor(), activate: false);
+    }
+
+    public void HandleFileDragEnded()
+    {
+        if (!_modals.TryGetValue(FeatureId.DropShelf, out var modal) || !modal.IsVisible) return;
+        if (modal is not DropShelfModalWindow dropWin || !dropWin.AutoOpenedByDrag) return;
+
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (dropWin.IsVisible && dropWin.AutoOpenedByDrag && !dropWin.DroppedDuringAutoOpen)
+            {
+                dropWin.AutoOpenedByDrag = false;
+                dropWin.HideSmooth();
+            }
+        };
+        timer.Start();
     }
 
     private void SyncActiveState(FeatureId id, bool isVisible)

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -32,6 +33,11 @@ public sealed class LyricsPiPWindow : GlassModalWindow
     private readonly TextBlock _prevLyricTb = new();
     private readonly TextBlock _activeLyricTb = new();
     private readonly TextBlock _nextLyricTb = new();
+    private readonly List<(Run Run, double Start, double End)> _activeWordRuns = [];
+    private TimeSpan _activeLineStart;
+    private double _activeLineDuration = 4.0;
+    private SolidColorBrush _sungBrush = new(Color.FromArgb(0xF5, 0xFF, 0xFF, 0xFF));
+    private SolidColorBrush _unsungBrush = new(Color.FromArgb(0x6E, 0xFF, 0xFF, 0xFF));
     private readonly Grid _progTrack = new();
     private readonly Border _progFill = new();
     private readonly TextBlock _elapsedTb = new();
@@ -46,15 +52,15 @@ public sealed class LyricsPiPWindow : GlassModalWindow
         : base(settingsService, onBackToPopup, noActivate: true)
     {
         Width = 500;
-        Height = 150;
-        SizeToContent = SizeToContent.Manual;
+        MinHeight = 150;
+        SizeToContent = SizeToContent.Height;
 
         BuildLayout();
         ApplyVisualTheme();
 
         _media.TrackChanged += (artist, title, dur) => _ = LoadLyricsAsync(artist, title, dur);
 
-        _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _tickTimer.Tick += (_, _) => UpdateLiveUi();
 
         IsVisibleChanged += async (_, _) =>
@@ -87,9 +93,9 @@ public sealed class LyricsPiPWindow : GlassModalWindow
         _root.MouseLeftButtonDown += (_, e) => BeginWindowDrag(e);
 
         var mainGrid = new Grid();
-        mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(76) });
+        mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = 76 });
         mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(14) });
-        mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(28) });
 
         var topGrid = new Grid();
         topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
@@ -97,7 +103,7 @@ public sealed class LyricsPiPWindow : GlassModalWindow
         topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
 
-        var leftStack = new StackPanel();
+        var leftStack = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
         _artBox.Width = 56;
         _artBox.Height = 56;
         _artBox.CornerRadius = new CornerRadius(12);
@@ -121,15 +127,20 @@ public sealed class LyricsPiPWindow : GlassModalWindow
         var linesStack = new StackPanel { RenderTransform = _lyricSlide };
         _prevLyricTb.FontSize = 12.5;
         _prevLyricTb.FontWeight = FontWeights.Medium;
-        _prevLyricTb.TextTrimming = TextTrimming.CharacterEllipsis;
+        _prevLyricTb.TextWrapping = TextWrapping.Wrap;
+        _prevLyricTb.LineHeight = 16;
 
+        _activeLyricTb.FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
         _activeLyricTb.FontSize = 15;
-        _activeLyricTb.FontWeight = FontWeights.ExtraBold;
-        _activeLyricTb.TextTrimming = TextTrimming.CharacterEllipsis;
+        _activeLyricTb.FontWeight = FontWeights.Normal;
+        _activeLyricTb.TextWrapping = TextWrapping.Wrap;
+        _activeLyricTb.LineHeight = 19.5;
+        _activeLyricTb.Margin = new Thickness(0, 1, 0, 1);
 
         _nextLyricTb.FontSize = 12.5;
         _nextLyricTb.FontWeight = FontWeights.Medium;
-        _nextLyricTb.TextTrimming = TextTrimming.CharacterEllipsis;
+        _nextLyricTb.TextWrapping = TextWrapping.Wrap;
+        _nextLyricTb.LineHeight = 16;
 
         linesStack.Children.Add(_prevLyricTb);
         linesStack.Children.Add(_activeLyricTb);
@@ -145,6 +156,7 @@ public sealed class LyricsPiPWindow : GlassModalWindow
         topGrid.Children.Add(lyricStack);
 
         _rightStack.HorizontalAlignment = HorizontalAlignment.Right;
+        _rightStack.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetColumn(_rightStack, 3);
         topGrid.Children.Add(_rightStack);
 
@@ -202,7 +214,11 @@ public sealed class LyricsPiPWindow : GlassModalWindow
         _artistTb.Foreground = ModalChromeBuilder.TextSecondary(isLight);
         _titleTb.Foreground = ModalChromeBuilder.TextSecondary(isLight);
         _prevLyricTb.Foreground = ModalChromeBuilder.TextMuted(isLight);
-        _activeLyricTb.Foreground = ModalChromeBuilder.TextPrimary(isLight);
+        _sungBrush = ModalChromeBuilder.TextPrimary(isLight);
+        _unsungBrush = new SolidColorBrush(isLight
+            ? Color.FromArgb(0x6E, 0x11, 0x11, 0x16)
+            : Color.FromArgb(0x6E, 0xFF, 0xFF, 0xFF));
+        _activeLyricTb.Foreground = _sungBrush;
         _nextLyricTb.Foreground = ModalChromeBuilder.TextMuted(isLight);
         _elapsedTb.Foreground = ModalChromeBuilder.TextMuted(isLight);
         _durationTb.Foreground = ModalChromeBuilder.TextMuted(isLight);
@@ -278,7 +294,7 @@ public sealed class LyricsPiPWindow : GlassModalWindow
             _artistTb.Text = "No Media";
             _titleTb.Text = "No media playing";
             _prevLyricTb.Text = string.Empty;
-            _activeLyricTb.Text = "Play audio to sync lyrics";
+            SetActiveLinePlain("Play audio to sync lyrics");
             _nextLyricTb.Text = string.Empty;
             _elapsedTb.Text = "0:00";
             _durationTb.Text = "0:00";
@@ -337,7 +353,7 @@ public sealed class LyricsPiPWindow : GlassModalWindow
             {
                 _lastRenderedLyricIdx = -99;
                 _prevLyricTb.Text = string.Empty;
-                _activeLyricTb.Text = "No synced lyrics found";
+                SetActiveLinePlain("No synced lyrics found");
                 _nextLyricTb.Text = string.Empty;
             }
         }
@@ -350,7 +366,15 @@ public sealed class LyricsPiPWindow : GlassModalWindow
                 _lastRenderedLyricIdx = idx;
 
                 _prevLyricTb.Text = idx > 0 ? _lyrics.Lines[idx - 1].Text : string.Empty;
-                _activeLyricTb.Text = idx >= 0 ? _lyrics.Lines[idx].Text : string.Empty;
+                if (idx >= 0)
+                {
+                    TimeSpan? nextTime = idx + 1 < _lyrics.Lines.Count ? _lyrics.Lines[idx + 1].Time : null;
+                    BuildActiveWordRuns(_lyrics.Lines[idx].Text, _lyrics.Lines[idx].Time, nextTime);
+                }
+                else
+                {
+                    SetActiveLinePlain(string.Empty);
+                }
                 _nextLyricTb.Text = idx + 1 < _lyrics.Lines.Count ? _lyrics.Lines[idx + 1].Text : string.Empty;
 
                 if (shouldAnimate)
@@ -358,13 +382,141 @@ public sealed class LyricsPiPWindow : GlassModalWindow
                     AnimateLyricAdvance();
                 }
             }
+
+            if (idx >= 0 && _activeWordRuns.Count > 0)
+            {
+                UpdateActiveWordProgress(st.Position, isLight);
+            }
         }
         else if (_lastRenderedLyricIdx != -50)
         {
             _lastRenderedLyricIdx = -50;
             _prevLyricTb.Text = _lyrics.Lines.Count > 0 ? _lyrics.Lines[0].Text : string.Empty;
-            _activeLyricTb.Text = _lyrics.Lines.Count > 1 ? _lyrics.Lines[1].Text : string.Empty;
+            SetActiveLinePlain(_lyrics.Lines.Count > 1 ? _lyrics.Lines[1].Text : string.Empty);
             _nextLyricTb.Text = _lyrics.Lines.Count > 2 ? _lyrics.Lines[2].Text : string.Empty;
+        }
+    }
+
+    private void SetActiveLinePlain(string text)
+    {
+        _activeWordRuns.Clear();
+        _activeLyricTb.Inlines.Clear();
+        _activeLyricTb.FontWeight = FontWeights.Bold;
+        _activeLyricTb.Foreground = _sungBrush;
+        _activeLyricTb.Text = text;
+    }
+
+    private void BuildActiveWordRuns(string text, TimeSpan lineStart, TimeSpan? nextLineStart)
+    {
+        _activeWordRuns.Clear();
+        _activeLyricTb.Inlines.Clear();
+        _activeLyricTb.FontWeight = FontWeights.Normal;
+        _activeLineStart = lineStart;
+        _activeLineDuration = nextLineStart.HasValue
+            ? Math.Clamp((nextLineStart.Value - lineStart).TotalSeconds, 0.8, 7.5)
+            : 4.0;
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _activeLyricTb.Text = string.Empty;
+            return;
+        }
+
+        string[] rawWords = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (rawWords.Length == 0)
+        {
+            _activeLyricTb.Text = text;
+            return;
+        }
+
+        var weights = new double[rawWords.Length];
+        double totalWeight = 0;
+        for (int i = 0; i < rawWords.Length; i++)
+        {
+            string w = rawWords[i];
+            double pause = (w.EndsWith(',') || w.EndsWith('.') || w.EndsWith(';') || w.EndsWith('?') || w.EndsWith('!'))
+                ? 2.2 : 0.7;
+            weights[i] = Math.Max(1.0, w.Length) + pause;
+            totalWeight += weights[i];
+        }
+
+        double cursor = 0;
+        const double vocalSpan = 0.90;
+        for (int i = 0; i < rawWords.Length; i++)
+        {
+            double start = (cursor / totalWeight) * vocalSpan;
+            cursor += weights[i];
+            double end = (cursor / totalWeight) * vocalSpan;
+
+            string token = i + 1 < rawWords.Length ? rawWords[i] + " " : rawWords[i];
+            var run = new Run(token)
+            {
+                FontWeight = FontWeights.Normal,
+                Foreground = _unsungBrush
+            };
+            _activeLyricTb.Inlines.Add(run);
+            _activeWordRuns.Add((run, start, end));
+        }
+    }
+
+    private void UpdateActiveWordProgress(TimeSpan position, bool isLight)
+    {
+        double progress = Math.Clamp((position - _activeLineStart).TotalSeconds / _activeLineDuration, 0.0, 1.0);
+        Color ink = isLight ? Color.FromRgb(0x11, 0x11, 0x16) : Color.FromRgb(0xFF, 0xFF, 0xFF);
+        Color sungColor = Color.FromArgb(0xF5, ink.R, ink.G, ink.B);
+        Color unsungColor = Color.FromArgb(0x62, ink.R, ink.G, ink.B);
+
+        foreach (var (run, start, end) in _activeWordRuns)
+        {
+            double span = Math.Max(0.02, end - start);
+            // Soft leading overlap so each word gently warms up before its peak
+            double leadStart = start - (span * 0.25);
+            double tailEnd = end + (span * 0.15);
+
+            if (progress >= tailEnd)
+            {
+                run.FontWeight = FontWeights.ExtraBold;
+                run.Foreground = _sungBrush;
+            }
+            else if (progress <= leadStart)
+            {
+                run.FontWeight = FontWeights.Normal;
+                run.Foreground = _unsungBrush;
+            }
+            else
+            {
+                double rawT = Math.Clamp((progress - leadStart) / (tailEnd - leadStart), 0.0, 1.0);
+                // Smoothstep easing for liquid weight & glow transition
+                double smoothT = rawT * rawT * (3.0 - 2.0 * rawT);
+
+                run.FontWeight = smoothT switch
+                {
+                    < 0.22 => FontWeights.Normal,
+                    < 0.44 => FontWeights.Medium,
+                    < 0.66 => FontWeights.SemiBold,
+                    < 0.86 => FontWeights.Bold,
+                    _ => FontWeights.ExtraBold
+                };
+
+                // Feathered left-to-right gradient sweep across the active word
+                double edge = Math.Clamp((progress - start) / span, 0.0, 1.0);
+                double stop1 = Math.Clamp(edge - 0.28, 0.0, 1.0);
+                double stop2 = Math.Clamp(edge + 0.28, 0.0, 1.0);
+                byte tailAlpha = (byte)Math.Round(0x62 + (0xF5 - 0x62) * smoothT * 0.65);
+
+                var sweep = new LinearGradientBrush
+                {
+                    StartPoint = new Point(0, 0.5),
+                    EndPoint = new Point(1, 0.5),
+                    GradientStops =
+                    [
+                        new GradientStop(sungColor, stop1),
+                        new GradientStop(Color.FromArgb(tailAlpha, ink.R, ink.G, ink.B), stop2),
+                        new GradientStop(unsungColor, 1.0)
+                    ]
+                };
+                run.Foreground = sweep;
+            }
         }
     }
 

@@ -22,6 +22,10 @@ public sealed class DropShelfModalWindow : GlassModalWindow
     private Point _dragStart;
     private bool _isDragPrimed;
 
+    public static bool IsInternalDragOut { get; private set; }
+    public bool AutoOpenedByDrag { get; set; }
+    public bool DroppedDuringAutoOpen { get; set; }
+
     public DropShelfModalWindow(SettingsService settingsService, DropShelfService shelf, Action onBackToPopup)
         : base(settingsService, onBackToPopup, noActivate: false)
     {
@@ -71,11 +75,12 @@ public sealed class DropShelfModalWindow : GlassModalWindow
         {
             if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files)
             {
+                DroppedDuringAutoOpen = true;
                 int added = _shelf.AddFiles(files);
                 if (added > 0)
                 {
                     GlassToastWindow.ShowIfEnabled(SettingsService.Current, SettingsService.Current.DropShelf.Notification,
-                        "Added to DropShelf", $"{added} file(s) staged");
+                        "Added to Drops", $"{added} file(s) staged");
                 }
             }
             e.Handled = true;
@@ -96,7 +101,7 @@ public sealed class DropShelfModalWindow : GlassModalWindow
         _shell.Background = ModalChromeBuilder.ResolveShellSurface(SettingsService.Current, isLight);
         _shell.BorderBrush = ModalChromeBuilder.GlassRimBrush(isLight);
 
-        _headerHost.Child = ModalChromeBuilder.BuildHeader("DropShelf", HandleBackClick, HandleCloseClick, BeginWindowDrag, isLight);
+        _headerHost.Child = ModalChromeBuilder.BuildHeader("Drops", HandleBackClick, HandleCloseClick, BeginWindowDrag, isLight);
 
         _body.Children.Clear();
         var items = _shelf.Items;
@@ -118,7 +123,7 @@ public sealed class DropShelfModalWindow : GlassModalWindow
                     {
                         new TextBlock
                         {
-                            Text = "Drop files here",
+                            Text = "Drop files or folders here",
                             Foreground = ModalChromeBuilder.TextPrimary(isLight),
                             FontSize = 12.5,
                             FontWeight = FontWeights.SemiBold,
@@ -187,9 +192,13 @@ public sealed class DropShelfModalWindow : GlassModalWindow
                 card.MouseLeave += (_, _) => card.Background = idle;
 
                 var capturedItem = item;
+                bool ExistsOnDisk() => capturedItem.IsDirectory
+                    ? Directory.Exists(capturedItem.StagedPath)
+                    : File.Exists(capturedItem.StagedPath);
+
                 card.MouseLeftButtonDown += (_, e) =>
                 {
-                    if (e.ClickCount == 2 && File.Exists(capturedItem.StagedPath))
+                    if (e.ClickCount == 2 && ExistsOnDisk())
                     {
                         try { Process.Start(new ProcessStartInfo(capturedItem.StagedPath) { UseShellExecute = true }); } catch { }
                         return;
@@ -200,11 +209,19 @@ public sealed class DropShelfModalWindow : GlassModalWindow
                 card.MouseMove += (_, e) =>
                 {
                     if (!_isDragPrimed || e.LeftButton != MouseButtonState.Pressed) return;
-                    if ((e.GetPosition(card) - _dragStart).Length > 6 && File.Exists(capturedItem.StagedPath))
+                    if ((e.GetPosition(card) - _dragStart).Length > 6 && ExistsOnDisk())
                     {
                         _isDragPrimed = false;
-                        var data = new DataObject(DataFormats.FileDrop, new[] { capturedItem.StagedPath });
-                        DragDrop.DoDragDrop(card, data, DragDropEffects.Copy);
+                        IsInternalDragOut = true;
+                        try
+                        {
+                            var data = new DataObject(DataFormats.FileDrop, new[] { capturedItem.StagedPath });
+                            DragDrop.DoDragDrop(card, data, DragDropEffects.Copy);
+                        }
+                        finally
+                        {
+                            IsInternalDragOut = false;
+                        }
                     }
                 };
                 card.MouseLeftButtonUp += (_, _) => _isDragPrimed = false;

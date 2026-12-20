@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 namespace WindowsAssistiveTouch.UI.Modals;
@@ -55,9 +56,9 @@ public static class ModalChromeBuilder
         GradientStops = isLight
             ?
             [
-                new GradientStop(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF), 0.0),
-                new GradientStop(Color.FromArgb(0x33, 0x11, 0x11, 0x16), 0.5),
-                new GradientStop(Color.FromArgb(0xB3, 0xFF, 0xFF, 0xFF), 1.0)
+                new GradientStop(Color.FromArgb(0x36, 0x11, 0x11, 0x16), 0.0),
+                new GradientStop(Color.FromArgb(0x1C, 0x11, 0x11, 0x16), 0.5),
+                new GradientStop(Color.FromArgb(0x2E, 0x11, 0x11, 0x16), 1.0)
             ]
             :
             [
@@ -74,9 +75,9 @@ public static class ModalChromeBuilder
         GradientStops = isLight
             ?
             [
-                new GradientStop(Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF), 0.0),
-                new GradientStop(Color.FromArgb(0x1F, 0x11, 0x11, 0x16), 0.55),
-                new GradientStop(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF), 1.0)
+                new GradientStop(Color.FromArgb(0x28, 0x11, 0x11, 0x16), 0.0),
+                new GradientStop(Color.FromArgb(0x14, 0x11, 0x11, 0x16), 0.55),
+                new GradientStop(Color.FromArgb(0x22, 0x11, 0x11, 0x16), 1.0)
             ]
             :
             [
@@ -96,10 +97,16 @@ public static class ModalChromeBuilder
         new(isLight ? Color.FromArgb(0x80, 0x11, 0x11, 0x16) : Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
 
     public static SolidColorBrush SurfaceRow(bool isLight) =>
-        new(isLight ? Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF));
+        new(isLight ? Color.FromArgb(0x0D, 0x11, 0x11, 0x16) : Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF));
 
     public static SolidColorBrush SurfaceHover(bool isLight) =>
-        new(isLight ? Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
+        new(isLight ? Color.FromArgb(0x1C, 0x11, 0x11, 0x16) : Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
+
+    public static SolidColorBrush ScrollThumb(bool isLight) =>
+        new(isLight ? Color.FromArgb(0x3D, 0x11, 0x11, 0x16) : Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
+
+    public static SolidColorBrush ScrollThumbHover(bool isLight) =>
+        new(isLight ? Color.FromArgb(0x6E, 0x11, 0x11, 0x16) : Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF));
 
     public static SolidColorBrush SliderTrack(bool isLight) =>
         new(isLight ? Color.FromArgb(0x2E, 0x11, 0x11, 0x16) : Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
@@ -209,7 +216,7 @@ public static class ModalChromeBuilder
     }
 
     /// <summary>
-    /// Unified segmented subtab control used consistently across Settings and Ability modals.
+    /// Unified segmented subtab control with smooth sliding pill indicator across Settings and Ability modals.
     /// </summary>
     public static Border CreateSegmentedControl(string[] options, string active, Action<string> onSelect, bool isLight = false)
     {
@@ -224,46 +231,112 @@ public static class ModalChromeBuilder
             BorderThickness = new Thickness(1)
         };
 
+        var host = new Grid();
+        var pillTranslate = new TranslateTransform(0, 0);
+        var activePill = new Border
+        {
+            CornerRadius = new CornerRadius(7),
+            Background = AccentFill(isLight),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsHitTestVisible = false,
+            RenderTransform = pillTranslate
+        };
+        host.Children.Add(activePill);
+
         var panel = new StackPanel { Orientation = Orientation.Horizontal };
         var hoverBrush = SurfaceHover(isLight);
+        var segs = new List<(Border Seg, TextBlock Label, string Opt)>();
+        int activeIdx = Math.Max(0, Array.IndexOf(options, active));
+        bool animating = false;
+
+        void SnapPillTo(int idx)
+        {
+            if (idx < 0 || idx >= segs.Count) return;
+            var targetSeg = segs[idx].Seg;
+            if (targetSeg.ActualWidth <= 0) return;
+            var pt = targetSeg.TranslatePoint(new Point(0, 0), panel);
+            activePill.Width = targetSeg.ActualWidth;
+            pillTranslate.X = pt.X;
+        }
 
         for (int i = 0; i < options.Length; i++)
         {
             string opt = options[i];
-            bool isActive = opt == active;
+            int idx = i;
+            bool isActive = idx == activeIdx;
+            var lbl = new TextBlock
+            {
+                Text = opt,
+                Foreground = isActive ? AccentText(isLight) : TextSecondary(isLight),
+                FontSize = 11,
+                FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
             var seg = new Border
             {
                 CornerRadius = new CornerRadius(7),
                 Margin = new Thickness(i > 0 ? 3 : 0, 0, 0, 0),
                 Padding = new Thickness(10, 5, 10, 5),
-                Background = isActive ? AccentFill(isLight) : Brushes.Transparent,
+                Background = Brushes.Transparent,
                 Cursor = Cursors.Hand,
-                Child = new TextBlock
-                {
-                    Text = opt,
-                    Foreground = isActive ? AccentText(isLight) : TextSecondary(isLight),
-                    FontSize = 11,
-                    FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Medium,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Center
-                }
+                Child = lbl
             };
 
-            if (!isActive)
+            seg.MouseEnter += (_, _) =>
             {
-                seg.MouseEnter += (_, _) => seg.Background = hoverBrush;
-                seg.MouseLeave += (_, _) => seg.Background = Brushes.Transparent;
-            }
+                if (idx != activeIdx) seg.Background = hoverBrush;
+            };
+            seg.MouseLeave += (_, _) => seg.Background = Brushes.Transparent;
 
             seg.MouseLeftButtonUp += (_, e) =>
             {
                 e.Handled = true;
-                onSelect(opt);
+                if (animating || idx == activeIdx) return;
+
+                activeIdx = idx;
+                for (int j = 0; j < segs.Count; j++)
+                {
+                    bool sel = j == activeIdx;
+                    segs[j].Seg.Background = Brushes.Transparent;
+                    segs[j].Label.Foreground = sel ? AccentText(isLight) : TextSecondary(isLight);
+                    segs[j].Label.FontWeight = sel ? FontWeights.SemiBold : FontWeights.Medium;
+                }
+
+                if (seg.ActualWidth > 0 && activePill.ActualWidth > 0)
+                {
+                    animating = true;
+                    var dest = seg.TranslatePoint(new Point(0, 0), panel);
+                    var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                    var dur = TimeSpan.FromMilliseconds(155);
+
+                    var xAnim = new DoubleAnimation(pillTranslate.X, dest.X, dur) { EasingFunction = ease };
+                    var wAnim = new DoubleAnimation(activePill.ActualWidth, seg.ActualWidth, dur) { EasingFunction = ease };
+                    xAnim.Completed += (_, _) =>
+                    {
+                        animating = false;
+                        onSelect(opt);
+                    };
+
+                    pillTranslate.BeginAnimation(TranslateTransform.XProperty, xAnim);
+                    activePill.BeginAnimation(FrameworkElement.WidthProperty, wAnim);
+                }
+                else
+                {
+                    onSelect(opt);
+                }
             };
+
+            segs.Add((seg, lbl, opt));
             panel.Children.Add(seg);
         }
 
-        track.Child = panel;
+        panel.Loaded += (_, _) => SnapPillTo(activeIdx);
+        panel.SizeChanged += (_, _) => { if (!animating) SnapPillTo(activeIdx); };
+
+        host.Children.Add(panel);
+        track.Child = host;
         return track;
     }
 }

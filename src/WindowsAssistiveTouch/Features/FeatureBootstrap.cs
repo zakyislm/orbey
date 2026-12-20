@@ -44,7 +44,7 @@ public static class FeatureBootstrap
             settings.Performance.Enabled, onOpen));
 
         registry.Register(new PlaceholderFeatureModule(
-            FeatureId.DropShelf, "DropShelf", LucideIcons.Inbox,
+            FeatureId.DropShelf, "Drops", LucideIcons.Inbox,
             settings.DropShelf.Enabled, onOpen));
 
         registry.Register(new PlaceholderFeatureModule(

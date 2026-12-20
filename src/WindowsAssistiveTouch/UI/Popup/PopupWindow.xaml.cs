@@ -69,7 +69,7 @@ public partial class PopupWindow : Window
             _glassBackdrop.SetBlur(s.GlassBlur);
         }
 
-        RebuildTiles();
+        ApplyTheme();
         RootLayer.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         WindowPositionHelper.PlaceNearAnchor(this, orb);
 
@@ -80,10 +80,27 @@ public partial class PopupWindow : Window
             _glassBackdrop.CaptureRegion(Left, Top, capW, capH, orb);
         }
 
-        ApplyTheme();
+        bool wasVisible = IsVisible && Equals(Tag, "open");
+        if (!wasVisible)
+        {
+            Theme.MotionHelper.PrepareModalPopIn(this, RootLayer);
+        }
         Show();
         WindowPositionHelper.PlaceNearAnchor(this, orb);
+        if (!wasVisible)
+        {
+            Theme.MotionHelper.PlayModalPopIn(this, RootLayer);
+        }
         Activate();
+    }
+
+    public long LastClosedTick { get; private set; }
+    public bool IsEffectivelyOpen => IsVisible && Equals(Tag, "open");
+
+    public void HideSmooth()
+    {
+        LastClosedTick = Environment.TickCount64;
+        Theme.MotionHelper.HideSmooth(this, RootLayer);
     }
 
     private void RebuildTiles()
@@ -104,9 +121,9 @@ public partial class PopupWindow : Window
         var idleBrush = Modals.ModalChromeBuilder.SurfaceRow(isLight);
         var hoverBrush = Modals.ModalChromeBuilder.SurfaceHover(isLight);
         var activeBrush = Modals.ModalChromeBuilder.AccentFill(isLight);
-        var textBrush = feature.IsActive
-            ? Modals.ModalChromeBuilder.AccentText(isLight)
-            : Modals.ModalChromeBuilder.TextPrimary(isLight);
+        var activeFg = Modals.ModalChromeBuilder.AccentText(isLight);
+        var normalFg = Modals.ModalChromeBuilder.TextPrimary(isLight);
+        var initialFg = feature.IsActive ? activeFg : normalFg;
 
         var tile = new Border
         {
@@ -126,12 +143,13 @@ public partial class PopupWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center
         };
 
-        var icon = Theme.LucideIcons.Create(feature.IconGeometry, 20, textBrush, 1.85);
+        var icon = Theme.LucideIcons.Create(feature.IconGeometry, 20, initialFg, 1.85);
+        var iconPath = (Path)((Canvas)icon.Child).Children[0];
 
         var label = new TextBlock
         {
             Text = feature.DisplayName,
-            Foreground = textBrush,
+            Foreground = initialFg,
             FontSize = 11,
             FontWeight = FontWeights.Medium,
             Margin = new Thickness(0, 8, 0, 0),
@@ -142,11 +160,20 @@ public partial class PopupWindow : Window
         stack.Children.Add(label);
         tile.Child = stack;
 
-        tile.MouseEnter += (_, _) => tile.Background = feature.IsActive ? activeBrush : hoverBrush;
-        tile.MouseLeave += (_, _) => tile.Background = feature.IsActive ? activeBrush : idleBrush;
+        void ApplyVisual(bool hovered)
+        {
+            bool act = feature.IsActive;
+            tile.Background = act ? activeBrush : (hovered ? hoverBrush : idleBrush);
+            var fg = act ? activeFg : normalFg;
+            label.Foreground = fg;
+            iconPath.Stroke = fg;
+        }
+
+        tile.MouseEnter += (_, _) => ApplyVisual(hovered: true);
+        tile.MouseLeave += (_, _) => ApplyVisual(hovered: false);
         tile.MouseLeftButtonUp += (_, _) =>
         {
-            Hide();
+            HideSmooth();
             feature.Open();
         };
 
@@ -155,6 +182,6 @@ public partial class PopupWindow : Window
 
     private void OnDeactivated(object? sender, EventArgs e)
     {
-        if (IsVisible) Hide();
+        if (IsEffectivelyOpen) HideSmooth();
     }
 }
