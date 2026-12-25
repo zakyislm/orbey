@@ -1,37 +1,49 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using WindowsAssistiveTouch.Core.Settings;
 using WindowsAssistiveTouch.Features.ScreenRecord;
 using WindowsAssistiveTouch.UI.Overlays;
+using WindowsAssistiveTouch.UI.Theme;
 
 namespace WindowsAssistiveTouch.UI.Modals;
 
+/// <summary>
+/// Compact Floating Glass Pill for Screen Recording.
+/// Layout: [ &lt; ] | [ Mic ] [ Audio ] [ Quality v ] | [ ● Record / Stop ] | [ x ]
+/// </summary>
 public sealed class ScreenRecordModalWindow : GlassModalWindow
 {
+    private static readonly string[] Qualities = ["Low", "Medium", "High"];
+
     private readonly ScreenRecorderService _recorder = new();
     private readonly Action<bool> _onRecordingStateChanged;
     private readonly DispatcherTimer _timer;
     private readonly Border _shell = new();
-    private readonly StackPanel _stack = new();
-    private TextBlock? _statusTb;
+    private readonly StackPanel _bar = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+    private TextBlock? _recLabelTb;
     private RecordingControlPillWindow? _stopPill;
 
     public ScreenRecordModalWindow(
         SettingsService settingsService,
         Action onBackToPopup,
         Action<bool> onRecordingStateChanged)
-        : base(settingsService, onBackToPopup, noActivate: false)
+        : base(settingsService, onBackToPopup, noActivate: false, cornerRadius: 24)
     {
         _onRecordingStateChanged = onRecordingStateChanged;
-        MinWidth = 320;
-        SizeToContent = SizeToContent.WidthAndHeight;
+        Height = 48;
+        SizeToContent = SizeToContent.Width;
 
-        _shell.CornerRadius = new CornerRadius(16);
+        _shell.CornerRadius = new CornerRadius(24);
         _shell.BorderThickness = new Thickness(1);
-        _shell.Padding = new Thickness(16);
-        _shell.Child = _stack;
+        _shell.Padding = new Thickness(8, 0, 8, 0);
+        _shell.Cursor = Cursors.SizeAll;
+        _shell.MouseLeftButtonDown += (_, e) => BeginWindowDrag(e);
+        _shell.Child = _bar;
         Content = WrapWithGlassBackdrop(_shell);
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -40,7 +52,7 @@ public sealed class ScreenRecordModalWindow : GlassModalWindow
             if (_recorder.IsRecording)
             {
                 var el = _recorder.Elapsed;
-                if (_statusTb is not null) _statusTb.Text = $"REC  {(int)el.TotalMinutes:00}:{el.Seconds:00}";
+                if (_recLabelTb is not null) _recLabelTb.Text = $"{(int)el.TotalMinutes:00}:{el.Seconds:00}";
                 _stopPill?.UpdateElapsed(el);
             }
         };
@@ -66,38 +78,108 @@ public sealed class ScreenRecordModalWindow : GlassModalWindow
     private void Rebuild()
     {
         bool isLight = EffectiveIsLight;
+        var cfg = SettingsService.Current.ScreenRecord;
         _shell.Background = ModalChromeBuilder.ResolveShellSurface(SettingsService.Current, isLight);
         _shell.BorderBrush = ModalChromeBuilder.GlassRimBrush(isLight);
 
-        _stack.Children.Clear();
-        _stack.Children.Add(ModalChromeBuilder.BuildHeader("Record", HandleBackClick, HandleCloseClick, BeginWindowDrag, isLight));
+        _bar.Children.Clear();
 
-        var row = new Grid();
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        // Back
+        _bar.Children.Add(ModalChromeBuilder.CreatePillIconButton(
+            LucideIcons.ChevronLeft, "Back", false, HandleBackClick, isLight, 15));
+        _bar.Children.Add(ModalChromeBuilder.CreatePillDivider(isLight));
 
-        _statusTb = new TextBlock
+        // Quick Mic toggle
+        var micBtn = ModalChromeBuilder.CreatePillIconButton(
+            LucideIcons.Mic,
+            cfg.RecordMicrophone ? "Microphone: On" : "Microphone: Off",
+            cfg.RecordMicrophone,
+            () =>
+            {
+                cfg.RecordMicrophone = !cfg.RecordMicrophone;
+                SettingsService.Save();
+                Rebuild();
+            }, isLight, 15);
+        micBtn.Margin = new Thickness(2, 0, 2, 0);
+        _bar.Children.Add(micBtn);
+
+        // Quick System Audio toggle
+        var audioBtn = ModalChromeBuilder.CreatePillIconButton(
+            LucideIcons.Volume2,
+            cfg.RecordSystemAudio ? "System Audio: On" : "System Audio: Off",
+            cfg.RecordSystemAudio,
+            () =>
+            {
+                cfg.RecordSystemAudio = !cfg.RecordSystemAudio;
+                SettingsService.Save();
+                Rebuild();
+            }, isLight, 15);
+        audioBtn.Margin = new Thickness(2, 0, 6, 0);
+        _bar.Children.Add(audioBtn);
+
+        // Quality selector chip (with chevron-down affordance)
+        string qShort = cfg.CompressionQuality == "Medium" ? "Med" : cfg.CompressionQuality;
+        var qChip = ModalChromeBuilder.CreatePillSelectorChip(qShort, () =>
+        {
+            int idx = Array.IndexOf(Qualities, cfg.CompressionQuality);
+            cfg.CompressionQuality = Qualities[(idx + 1) % Qualities.Length];
+            SettingsService.Save();
+            Rebuild();
+        }, isLight, "Compression Quality (click to switch)");
+        _bar.Children.Add(qChip);
+
+        _bar.Children.Add(ModalChromeBuilder.CreatePillDivider(isLight));
+
+        // Red Record / Stop CTA pill
+        var recStack = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        recStack.Children.Add(new Ellipse
+        {
+            Width = 8,
+            Height = 8,
+            Fill = Brushes.White,
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        _recLabelTb = new TextBlock
         {
             Text = _recorder.IsRecording
-                ? $"REC  {(int)_recorder.Elapsed.TotalMinutes:00}:{_recorder.Elapsed.Seconds:00}"
-                : $"Quality: {SettingsService.Current.ScreenRecord.CompressionQuality}",
-            Foreground = ModalChromeBuilder.TextPrimary(isLight),
-            FontSize = 12,
+                ? $"{(int)_recorder.Elapsed.TotalMinutes:00}:{_recorder.Elapsed.Seconds:00}"
+                : "Record",
+            Foreground = Brushes.White,
+            FontSize = 11,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
-        Grid.SetColumn(_statusTb, 0);
-        row.Children.Add(_statusTb);
+        recStack.Children.Add(_recLabelTb);
 
-        var actionBtn = ModalChromeBuilder.CreatePillButton(
-            _recorder.IsRecording ? "Stop" : "Start",
-            true,
-            () => _ = ToggleRecordAsync(),
-            isLight);
-        Grid.SetColumn(actionBtn, 1);
-        row.Children.Add(actionBtn);
+        var recIdle = new SolidColorBrush(Color.FromRgb(0xF2, 0x3D, 0x38));
+        var recHover = new SolidColorBrush(Color.FromRgb(0xFF, 0x4F, 0x4A));
+        var recBtn = new Border
+        {
+            Height = 30,
+            CornerRadius = new CornerRadius(15),
+            Padding = new Thickness(12, 0, 14, 0),
+            Background = recIdle,
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = recStack
+        };
+        recBtn.MouseEnter += (_, _) => recBtn.Background = recHover;
+        recBtn.MouseLeave += (_, _) => recBtn.Background = recIdle;
+        recBtn.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        recBtn.MouseLeftButtonUp += (_, e) => { e.Handled = true; _ = ToggleRecordAsync(); };
+        _bar.Children.Add(recBtn);
 
-        _stack.Children.Add(row);
+        _bar.Children.Add(ModalChromeBuilder.CreatePillDivider(isLight));
+
+        // Close
+        _bar.Children.Add(ModalChromeBuilder.CreatePillIconButton(
+            LucideIcons.CloseX, "Close", false, HandleCloseClick, isLight, 14));
     }
 
     private async Task ToggleRecordAsync()
@@ -128,7 +210,7 @@ public sealed class ScreenRecordModalWindow : GlassModalWindow
                     SettingsService.Current,
                     SettingsService.Current.ScreenRecord.Notification,
                     "Recording saved",
-                    Path.GetFileName(path));
+                    System.IO.Path.GetFileName(path));
             }
         }
     }

@@ -12,7 +12,7 @@ public class GlassModalWindow : Window
     protected readonly Action OnBackToPopup;
     protected readonly LiveGlassBackdrop GlassBackdrop;
 
-    protected GlassModalWindow(SettingsService settingsService, Action onBackToPopup, bool noActivate = false)
+    protected GlassModalWindow(SettingsService settingsService, Action onBackToPopup, bool noActivate = false, double cornerRadius = 16)
     {
         SettingsService = settingsService;
         OnBackToPopup = onBackToPopup;
@@ -24,7 +24,7 @@ public class GlassModalWindow : Window
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
 
-        GlassBackdrop = new LiveGlassBackdrop(this, cornerRadius: 16);
+        GlassBackdrop = new LiveGlassBackdrop(this, cornerRadius: cornerRadius);
         GlassBackdrop.BackdropBrightnessChanged += _ =>
         {
             if (IsVisible) ApplyGlassTheme();

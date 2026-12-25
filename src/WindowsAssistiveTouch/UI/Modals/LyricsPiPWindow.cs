@@ -429,26 +429,32 @@ public sealed class LyricsPiPWindow : GlassModalWindow
             return;
         }
 
-        var weights = new double[rawWords.Length];
+        // For no-space scripts (Japanese, Chinese, Thai, etc.), tokenize per character so sweep stays silky smooth
+        bool charMode = rawWords.Length <= 2 && text.Length >= 6 && text.Any(c => c > 0x2E7F || (c >= 0x0E00 && c <= 0x0E7F));
+        string[] tokens = charMode
+            ? text.Select(c => c.ToString()).ToArray()
+            : rawWords;
+
+        var weights = new double[tokens.Length];
         double totalWeight = 0;
-        for (int i = 0; i < rawWords.Length; i++)
+        for (int i = 0; i < tokens.Length; i++)
         {
-            string w = rawWords[i];
-            double pause = (w.EndsWith(',') || w.EndsWith('.') || w.EndsWith(';') || w.EndsWith('?') || w.EndsWith('!'))
-                ? 2.2 : 0.7;
+            string w = tokens[i];
+            double pause = (w.EndsWith(',') || w.EndsWith('.') || w.EndsWith(';') || w.EndsWith('?') || w.EndsWith('!') || w.EndsWith('、') || w.EndsWith('。'))
+                ? 2.2 : (charMode ? 0.3 : 0.7);
             weights[i] = Math.Max(1.0, w.Length) + pause;
             totalWeight += weights[i];
         }
 
         double cursor = 0;
         const double vocalSpan = 0.90;
-        for (int i = 0; i < rawWords.Length; i++)
+        for (int i = 0; i < tokens.Length; i++)
         {
             double start = (cursor / totalWeight) * vocalSpan;
             cursor += weights[i];
             double end = (cursor / totalWeight) * vocalSpan;
 
-            string token = i + 1 < rawWords.Length ? rawWords[i] + " " : rawWords[i];
+            string token = (!charMode && i + 1 < tokens.Length) ? tokens[i] + " " : tokens[i];
             var run = new Run(token)
             {
                 FontWeight = FontWeights.Normal,

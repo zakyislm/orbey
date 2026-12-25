@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.IO;
 using System.Net.Http;
 using System.Text;
@@ -10,7 +11,7 @@ namespace WindowsAssistiveTouch.Features.Voice;
 
 /// <summary>
 /// 100% offline Whisper.net (ggml-tiny.bin, ~75 MB) live voice-to-text engine
-/// using Windows Core Audio (WasapiCapture) + real-time linear resampling to 16kHz Mono
+/// using Windows Core Audio (WasapiRecorder) + real-time linear resampling to 16kHz Mono
 /// + automatic Voice Activity Detection (VAD) chunking.
 /// </summary>
 public sealed class WhisperVoiceService : IDisposable
@@ -28,7 +29,7 @@ public sealed class WhisperVoiceService : IDisposable
     private WhisperFactory? _factory;
     private WhisperProcessor? _processor;
     private string? _processorLang;
-    private WasapiCapture? _capture;
+    private WasapiRecorder? _capture;
     private WaveFormat? _captureFormat;
     private readonly List<float> _pcmBuffer = [];
     private readonly object _bufLock = new();
@@ -167,7 +168,9 @@ public sealed class WhisperVoiceService : IDisposable
         bool isMuted = false;
         try { isMuted = device.AudioEndpointVolume.Mute; } catch { }
 
-        _capture = new WasapiCapture(device);
+        _capture = new WasapiRecorderBuilder()
+            .WithDevice(device)
+            .Build();
         _captureFormat = _capture.WaveFormat;
         _lastChunkTick = Environment.TickCount64;
         _capture.DataAvailable += OnAudioData;
@@ -219,9 +222,9 @@ public sealed class WhisperVoiceService : IDisposable
         StatusChanged?.Invoke("Ready");
     }
 
-    private void OnAudioData(object? sender, WaveInEventArgs e)
+    private void OnAudioData(ReadOnlySpan<byte> buffer, AudioClientBufferFlags flags, long devicePosition, long qpcPosition)
     {
-        if (!IsListening || e.BytesRecorded <= 0 || _captureFormat is null) return;
+        if (!IsListening || buffer.IsEmpty || _captureFormat is null) return;
 
         // Decode WASAPI capture (IEEE Float 32-bit, PCM 16-bit, or PCM 32-bit Int) -> Mono float[]
         int channels = Math.Max(1, _captureFormat.Channels);
@@ -230,30 +233,36 @@ public sealed class WhisperVoiceService : IDisposable
             || (_captureFormat is WaveFormatExtensible ext && ext.SubFormat == new Guid("00000003-0000-0010-8000-00aa00389b71"));
         int bytesPerSample = Math.Max(2, _captureFormat.BitsPerSample / 8);
         int frameBytes = bytesPerSample * channels;
-        int frameCount = e.BytesRecorded / frameBytes;
+        int frameCount = buffer.Length / frameBytes;
         if (frameCount <= 0) return;
 
         float[] mono = new float[frameCount];
         double sumSq = 0;
-        for (int i = 0; i < frameCount; i++)
+        bool isSilent = (flags & AudioClientBufferFlags.Silent) != 0;
+
+        if (!isSilent)
         {
-            int offset = i * frameBytes;
-            float sumCh = 0;
-            for (int c = 0; c < channels; c++)
+            for (int i = 0; i < frameCount; i++)
             {
-                int pos = offset + c * bytesPerSample;
-                float sample = bytesPerSample switch
+                int offset = i * frameBytes;
+                float sumCh = 0;
+                for (int c = 0; c < channels; c++)
                 {
-                    4 when isFloat => BitConverter.ToSingle(e.Buffer, pos),
-                    4 => BitConverter.ToInt32(e.Buffer, pos) / 2147483648f,
-                    2 => BitConverter.ToInt16(e.Buffer, pos) / 32768f,
-                    _ => 0f
-                };
-                sumCh += sample;
+                    int pos = offset + c * bytesPerSample;
+                    ReadOnlySpan<byte> slice = buffer.Slice(pos, bytesPerSample);
+                    float sample = bytesPerSample switch
+                    {
+                        4 when isFloat => BinaryPrimitives.ReadSingleLittleEndian(slice),
+                        4 => BinaryPrimitives.ReadInt32LittleEndian(slice) / 2147483648f,
+                        2 => BinaryPrimitives.ReadInt16LittleEndian(slice) / 32768f,
+                        _ => 0f
+                    };
+                    sumCh += sample;
+                }
+                float m = sumCh / channels;
+                mono[i] = m;
+                sumSq += m * m;
             }
-            float m = sumCh / channels;
-            mono[i] = m;
-            sumSq += m * m;
         }
 
         float rms = (float)Math.Sqrt(sumSq / frameCount);

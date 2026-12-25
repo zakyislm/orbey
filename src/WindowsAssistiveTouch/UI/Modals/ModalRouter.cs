@@ -137,6 +137,17 @@ public sealed class ModalRouter
         }
     }
 
+    public void HideNonPiPModals()
+    {
+        foreach (var (id, win) in _modals)
+        {
+            if (id != FeatureId.Lyrics && win.IsVisible)
+            {
+                win.HideSmooth();
+            }
+        }
+    }
+
     public void RefreshThemeAll()
     {
         foreach (var win in _modals.Values)

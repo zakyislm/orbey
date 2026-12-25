@@ -206,6 +206,7 @@ public static class ModalChromeBuilder
 
         btn.MouseEnter += (_, _) => btn.Background = hover;
         btn.MouseLeave += (_, _) => btn.Background = idle;
+        btn.MouseLeftButtonDown += (_, e) => e.Handled = true;
         btn.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
@@ -338,5 +339,95 @@ public static class ModalChromeBuilder
         host.Children.Add(panel);
         track.Child = host;
         return track;
+    }
+
+    public static Border CreatePillDivider(bool isLight) => new()
+    {
+        Width = 1,
+        Height = 20,
+        Margin = new Thickness(7, 0, 7, 0),
+        VerticalAlignment = VerticalAlignment.Center,
+        Background = new SolidColorBrush(isLight
+            ? Color.FromArgb(0x22, 0x11, 0x11, 0x16)
+            : Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF))
+    };
+
+    public static Border CreatePillIconButton(
+        string lucidePath, string tooltip, bool isActive, Action onClick, bool isLight, double iconSize = 15)
+    {
+        var idle = isActive ? AccentFill(isLight) : SurfaceRow(isLight);
+        var hover = isActive ? AccentFill(isLight) : SurfaceHover(isLight);
+        var fg = isActive ? AccentText(isLight) : TextPrimary(isLight);
+
+        var btn = new Border
+        {
+            Width = 32,
+            Height = 32,
+            CornerRadius = new CornerRadius(16),
+            Background = idle,
+            BorderBrush = isActive ? Brushes.Transparent : GlassCardRim(isLight),
+            BorderThickness = new Thickness(isActive ? 0 : 1),
+            Cursor = Cursors.Hand,
+            ToolTip = tooltip,
+            Child = Theme.LucideIcons.Create(lucidePath, iconSize, fg, 1.9)
+        };
+
+        btn.MouseEnter += (_, _) => btn.Background = hover;
+        btn.MouseLeave += (_, _) => btn.Background = idle;
+        btn.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        btn.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            onClick();
+        };
+        return btn;
+    }
+
+    public static Border CreatePillSelectorChip(string text, Action onClick, bool isLight, string? tooltip = null)
+    {
+        var idle = SurfaceRow(isLight);
+        var hover = SurfaceHover(isLight);
+        var fg = TextPrimary(isLight);
+
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        row.Children.Add(new TextBlock
+        {
+            Text = text,
+            Foreground = fg,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 0)
+        });
+        row.Children.Add(Theme.LucideIcons.Create(Theme.LucideIcons.ChevronDown, 11, TextSecondary(isLight), 2.1));
+
+        var chip = new Border
+        {
+            Height = 28,
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(10, 0, 8, 0),
+            Background = idle,
+            BorderBrush = GlassCardRim(isLight),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = tooltip,
+            Child = row
+        };
+
+        chip.MouseEnter += (_, _) => chip.Background = hover;
+        chip.MouseLeave += (_, _) => chip.Background = idle;
+        chip.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        chip.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            onClick();
+        };
+        return chip;
     }
 }

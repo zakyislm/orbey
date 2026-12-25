@@ -1,27 +1,32 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using WindowsAssistiveTouch.Core.Settings;
 using WindowsAssistiveTouch.Core.Win32;
 using WindowsAssistiveTouch.Features.Clipboard;
 using WindowsAssistiveTouch.Features.Voice;
+using WindowsAssistiveTouch.UI.Theme;
 
 namespace WindowsAssistiveTouch.UI.Modals;
 
+/// <summary>
+/// Dynamic Island style Floating Glass Pill for Offline Whisper Voice-to-Text.
+/// Layout: [ &lt; ] | [ ID v ] | [ 4-bar wave / status ] | [ Start / Stop / Download ] | [ x ]
+/// </summary>
 public sealed class VoiceModalWindow : GlassModalWindow
 {
-    private static readonly string[] Languages = ["Indonesia", "English"];
-
     private readonly ClipboardHistoryService _clipboardService;
     private readonly WhisperVoiceService _whisper = new();
     private readonly Border _shell = new();
-    private readonly StackPanel _stack = new();
-    private TextBlock? _transcriptTb;
+    private readonly StackPanel _bar = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+    private TextBlock? _statusTb;
     private Border[]? _waveBars;
     private int _wavePhase;
 
     private bool _isDownloading;
     private bool _isTranscribing;
-    private string _statusText = "Ready (Whisper offline)";
+    private string _statusText = "Ready";
     private IntPtr _targetHwnd;
     private CancellationTokenSource? _downloadCts;
 
@@ -29,7 +34,7 @@ public sealed class VoiceModalWindow : GlassModalWindow
         SettingsService settingsService,
         ClipboardHistoryService clipboardService,
         Action onBackToPopup)
-        : base(settingsService, onBackToPopup, noActivate: true)
+        : base(settingsService, onBackToPopup, noActivate: true, cornerRadius: 24)
     {
         _clipboardService = clipboardService;
 
@@ -37,8 +42,8 @@ public sealed class VoiceModalWindow : GlassModalWindow
         {
             _ = Dispatcher.BeginInvoke(() =>
             {
-                _statusText = status;
-                if (_transcriptTb is not null) _transcriptTb.Text = status;
+                _statusText = ShortenStatus(status);
+                if (_statusTb is not null) _statusTb.Text = _statusText;
             });
         };
 
@@ -52,8 +57,8 @@ public sealed class VoiceModalWindow : GlassModalWindow
                 for (int i = 0; i < _waveBars.Length; i++)
                 {
                     double ripple = 0.85 + 0.15 * Math.Sin((_wavePhase * 0.7) + (i * 1.4));
-                    double h = 7 + (level * 19.0 * weights[i] * ripple);
-                    _waveBars[i].Height = Math.Clamp(h, 7, 26);
+                    double h = 6 + (level * 18.0 * weights[i] * ripple);
+                    _waveBars[i].Height = Math.Clamp(h, 6, 24);
                 }
             });
         };
@@ -62,10 +67,9 @@ public sealed class VoiceModalWindow : GlassModalWindow
         {
             _ = Dispatcher.BeginInvoke(async () =>
             {
-                _statusText = text;
-                if (_transcriptTb is not null) _transcriptTb.Text = text;
+                _statusText = text.Length > 26 ? text[..26] + "…" : text;
+                if (_statusTb is not null) _statusTb.Text = _statusText;
 
-                // Prefer whichever external window is currently focused (e.g. Notepad clicked after opening Voice)
                 IntPtr dest = _targetHwnd;
                 var fg = NativeMethods.GetForegroundWindow();
                 if (fg != IntPtr.Zero)
@@ -78,13 +82,15 @@ public sealed class VoiceModalWindow : GlassModalWindow
             });
         };
 
-        Width = 350;
-        SizeToContent = SizeToContent.Height;
+        Height = 48;
+        SizeToContent = SizeToContent.Width;
 
-        _shell.CornerRadius = new CornerRadius(16);
+        _shell.CornerRadius = new CornerRadius(24);
         _shell.BorderThickness = new Thickness(1);
-        _shell.Padding = new Thickness(16);
-        _shell.Child = _stack;
+        _shell.Padding = new Thickness(8, 0, 8, 0);
+        _shell.Cursor = Cursors.SizeAll;
+        _shell.MouseLeftButtonDown += (_, e) => BeginWindowDrag(e);
+        _shell.Child = _bar;
         Content = WrapWithGlassBackdrop(_shell);
 
         Closed += (_, _) =>
@@ -104,6 +110,12 @@ public sealed class VoiceModalWindow : GlassModalWindow
         Rebuild();
     }
 
+    private static string ShortenStatus(string raw)
+    {
+        if (raw.StartsWith("Listening", StringComparison.OrdinalIgnoreCase)) return "Listening…";
+        return raw.Length > 28 ? raw[..28] + "…" : raw;
+    }
+
     private void Rebuild()
     {
         bool isLight = EffectiveIsLight;
@@ -113,124 +125,132 @@ public sealed class VoiceModalWindow : GlassModalWindow
         _shell.Background = ModalChromeBuilder.ResolveShellSurface(SettingsService.Current, isLight);
         _shell.BorderBrush = ModalChromeBuilder.GlassRimBrush(isLight);
 
-        _stack.Children.Clear();
-        _stack.Children.Add(ModalChromeBuilder.BuildHeader("Voice", HandleBackClick, () =>
-        {
-            if (_whisper.IsListening) _ = _whisper.StopAndTranscribeAsync();
-            HandleCloseClick();
-        }, BeginWindowDrag, isLight));
+        _bar.Children.Clear();
 
-        var seg = ModalChromeBuilder.CreateSegmentedControl(Languages, lang, picked =>
+        // Back
+        _bar.Children.Add(ModalChromeBuilder.CreatePillIconButton(
+            LucideIcons.ChevronLeft, "Back", false, HandleBackClick, isLight, 15));
+        _bar.Children.Add(ModalChromeBuilder.CreatePillDivider(isLight));
+
+        // Language selector chip (ID v / EN v)
+        string langCode = string.Equals(lang, "English", StringComparison.OrdinalIgnoreCase) ? "EN" : "ID";
+        var langChip = ModalChromeBuilder.CreatePillSelectorChip(langCode, () =>
         {
-            SettingsService.Current.VoiceToText.Language = picked;
+            SettingsService.Current.VoiceToText.Language = langCode == "ID" ? "English" : "Indonesia";
             SettingsService.Save();
             Rebuild();
-        }, isLight);
-        seg.HorizontalAlignment = HorizontalAlignment.Left;
-        seg.Margin = new Thickness(0, 0, 0, 10);
-        _stack.Children.Add(seg);
+        }, isLight, "Dictation Language (Indonesia / English)");
+        _bar.Children.Add(langChip);
 
-        var previewCard = new Border
+        // Center live waveform + compact status text
+        var centerPanel = new StackPanel
         {
-            CornerRadius = new CornerRadius(10),
-            Background = ModalChromeBuilder.SurfaceRow(isLight),
-            BorderBrush = ModalChromeBuilder.GlassCardRim(isLight),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 10, 12, 10),
-            Margin = new Thickness(0, 0, 0, 10)
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 10, 0)
         };
-        var cardStack = new StackPanel();
-        _transcriptTb = new TextBlock
-        {
-            Text = _isDownloading || installed
-                ? _statusText
-                : "Download offline Whisper model (~75 MB) for Indonesia & English.",
-            Foreground = ModalChromeBuilder.TextPrimary(isLight),
-            FontSize = 11.5,
-            TextWrapping = TextWrapping.Wrap
-        };
-        cardStack.Children.Add(_transcriptTb);
 
         if (_whisper.IsListening)
         {
             var wavePanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                Height = 28,
-                Margin = new Thickness(0, 10, 0, 2)
+                Height = 26,
+                Margin = new Thickness(0, 0, 8, 0)
             };
             _waveBars = new Border[4];
-            var barFill = ModalChromeBuilder.AccentFill(isLight);
+            var barFill = new SolidColorBrush(Color.FromRgb(0x58, 0xAD, 0xFF));
             for (int i = 0; i < 4; i++)
             {
                 var bar = new Border
                 {
-                    Width = 7,
-                    Height = 7,
-                    CornerRadius = new CornerRadius(3.5),
+                    Width = 5,
+                    Height = 6,
+                    CornerRadius = new CornerRadius(2.5),
                     Background = barFill,
-                    Margin = new Thickness(3.5, 0, 3.5, 0),
+                    Margin = new Thickness(2, 0, 2, 0),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 _waveBars[i] = bar;
                 wavePanel.Children.Add(bar);
             }
-            cardStack.Children.Add(wavePanel);
+            centerPanel.Children.Add(wavePanel);
         }
         else
         {
             _waveBars = null;
         }
 
-        previewCard.Child = cardStack;
-        _stack.Children.Add(previewCard);
+        _statusTb = new TextBlock
+        {
+            Text = _isDownloading || installed ? _statusText : "Model ~75 MB",
+            Foreground = ModalChromeBuilder.TextSecondary(isLight),
+            FontSize = 11,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 126,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        centerPanel.Children.Add(_statusTb);
+        _bar.Children.Add(centerPanel);
 
-        var controls = new Grid();
+        // Action CTA (Download / Start / Stop)
         if (!installed)
         {
-            var dlBtn = ModalChromeBuilder.CreatePillButton(_isDownloading ? "Downloading…" : "Download Model", true, () =>
+            var dlBtn = ModalChromeBuilder.CreatePillButton(_isDownloading ? "Downloading…" : "Download", true, () =>
             {
                 if (!_isDownloading) _ = DownloadModelAsync();
             }, isLight);
-            dlBtn.HorizontalAlignment = HorizontalAlignment.Right;
-            controls.Children.Add(dlBtn);
+            dlBtn.CornerRadius = new CornerRadius(15);
+            dlBtn.Height = 30;
+            dlBtn.Padding = new Thickness(12, 0, 12, 0);
+            _bar.Children.Add(dlBtn);
         }
         else
         {
-            string btnLabel = _isTranscribing ? "Transcribing…" : (_whisper.IsListening ? "Stop" : "Start");
+            string btnLabel = _isTranscribing ? "…" : (_whisper.IsListening ? "Stop" : "Start");
             var listenBtn = ModalChromeBuilder.CreatePillButton(btnLabel, true, () =>
             {
                 if (!_isTranscribing) _ = ToggleListenAsync();
             }, isLight);
-            listenBtn.HorizontalAlignment = HorizontalAlignment.Right;
-            controls.Children.Add(listenBtn);
+            listenBtn.CornerRadius = new CornerRadius(15);
+            listenBtn.Height = 30;
+            listenBtn.Padding = new Thickness(14, 0, 14, 0);
+            _bar.Children.Add(listenBtn);
         }
 
-        _stack.Children.Add(controls);
+        _bar.Children.Add(ModalChromeBuilder.CreatePillDivider(isLight));
+
+        // Close
+        _bar.Children.Add(ModalChromeBuilder.CreatePillIconButton(
+            LucideIcons.CloseX, "Close", false, () =>
+            {
+                if (_whisper.IsListening) _ = _whisper.StopAndTranscribeAsync();
+                HandleCloseClick();
+            }, isLight, 14));
     }
 
     private async Task DownloadModelAsync()
     {
         _isDownloading = true;
         _downloadCts = new CancellationTokenSource();
-        _statusText = "Downloading Whisper model… 0%";
+        _statusText = "Downloading 0%";
         Rebuild();
 
         try
         {
             var progress = new Progress<double>(p =>
             {
-                _statusText = $"Downloading Whisper model… {(int)Math.Round(p * 100)}%";
-                if (_transcriptTb is not null) _transcriptTb.Text = _statusText;
+                _statusText = $"Downloading {(int)Math.Round(p * 100)}%";
+                if (_statusTb is not null) _statusTb.Text = _statusText;
             });
             await WhisperVoiceService.DownloadModelAsync(progress, _downloadCts.Token);
-            _statusText = "Whisper ready. Press Start to speak.";
+            _statusText = "Ready";
         }
         catch (Exception ex)
         {
-            _statusText = $"Download failed: {ex.Message}";
+            _statusText = $"Failed: {ex.Message}";
         }
         finally
         {
@@ -246,11 +266,11 @@ public sealed class VoiceModalWindow : GlassModalWindow
             try
             {
                 _whisper.Start(SettingsService.Current.VoiceToText.Language, SettingsService.Current.VoiceToText.MicrophoneDevice);
-                _statusText = $"Listening ({_whisper.ActiveDeviceName})";
+                _statusText = "Listening…";
             }
             catch (Exception ex)
             {
-                _statusText = $"Mic / Whisper error: {ex.Message}";
+                _statusText = $"Mic error: {ex.Message}";
             }
             Rebuild();
         }

@@ -1,10 +1,13 @@
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using Microsoft.Win32;
 using WindowsAssistiveTouch.Core.Settings;
 using WindowsAssistiveTouch.Core.Win32;
 using WindowsAssistiveTouch.Features.Screenshot;
@@ -12,7 +15,7 @@ using WindowsAssistiveTouch.UI.Theme;
 
 namespace WindowsAssistiveTouch.UI.Modals;
 
-public enum MarkupTool { Pen, Highlighter, Box, Arrow, Text }
+public enum MarkupTool { SelectText, Pen, Highlighter, Box, Arrow, Text }
 
 /// <summary>
 /// Post-capture Fast Markup editor modal: Pen, Highlighter, Box, Arrow, Text, Undo, Copy, Save.
@@ -35,12 +38,13 @@ public sealed class ScreenshotEditorWindow : Window
 
     private readonly Grid _canvasHost = new();
     private readonly Canvas _drawCanvas = new() { Background = Brushes.Transparent, ClipToBounds = true };
+    private readonly Canvas _selectionOverlay = new() { IsHitTestVisible = false, ClipToBounds = true };
     private readonly StackPanel _toolPanel = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _colorPanel = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     private readonly List<UIElement> _undoStack = [];
     private List<OcrWordBox> _ocrWordsDip = [];
 
-    private MarkupTool _activeTool = MarkupTool.Pen;
+    private MarkupTool _activeTool = MarkupTool.SelectText;
     private Color _activeColor = Palette[0];
     private bool _isDrawing;
     private Point _startPt;
@@ -48,8 +52,10 @@ public sealed class ScreenshotEditorWindow : Window
     private Polyline? _activePolyline;
     private Canvas? _activeHighlightGroup;
     private TextBox? _activeTextBox;
+    private int _selAnchorIdx = -1;
+    private string _selectedText = string.Empty;
 
-    public ScreenshotEditorWindow(AppSettings settings, BitmapSource sourceImage, Action onDone)
+    public ScreenshotEditorWindow(AppSettings settings, BitmapSource sourceImage, Action onDone, bool showDimensions = true)
     {
         _settings = settings;
         _sourceImage = sourceImage;
@@ -65,16 +71,22 @@ public sealed class ScreenshotEditorWindow : Window
         double maxCanvasW = Math.Min(860, area.Width - 120);
         double maxCanvasH = Math.Min(540, area.Height - 180);
         double scale = Math.Min(1.0, Math.Min(maxCanvasW / Math.Max(1, sourceImage.PixelWidth), maxCanvasH / Math.Max(1, sourceImage.PixelHeight)));
-        double dispW = Math.Max(320, Math.Round(sourceImage.PixelWidth * scale));
-        double dispH = Math.Max(180, Math.Round(sourceImage.PixelHeight * scale));
+        double dispW = Math.Max(40, Math.Round(sourceImage.PixelWidth * scale));
+        double dispH = Math.Max(40, Math.Round(sourceImage.PixelHeight * scale));
 
         _canvasHost.Width = dispW;
         _canvasHost.Height = dispH;
-        _canvasHost.Children.Add(new Image { Source = sourceImage, Stretch = Stretch.Uniform, Width = dispW, Height = dispH });
+        _canvasHost.HorizontalAlignment = HorizontalAlignment.Center;
+        _canvasHost.VerticalAlignment = VerticalAlignment.Center;
+        _canvasHost.Clip = new RectangleGeometry(new Rect(0, 0, dispW, dispH), 9, 9);
+        _canvasHost.Children.Add(new Image { Source = sourceImage, Stretch = Stretch.Fill, Width = dispW, Height = dispH });
         _drawCanvas.Width = dispW;
         _drawCanvas.Height = dispH;
-        _drawCanvas.Cursor = Cursors.Cross;
+        _drawCanvas.Cursor = Cursors.Arrow;
+        _selectionOverlay.Width = dispW;
+        _selectionOverlay.Height = dispH;
         _canvasHost.Children.Add(_drawCanvas);
+        _canvasHost.Children.Add(_selectionOverlay);
 
         _drawCanvas.MouseLeftButtonDown += OnCanvasDown;
         _drawCanvas.MouseMove += OnCanvasMove;
@@ -87,7 +99,9 @@ public sealed class ScreenshotEditorWindow : Window
         header.MouseLeftButtonDown += (_, e) => { if (e.LeftButton == MouseButtonState.Pressed) DragMove(); };
         header.Children.Add(new TextBlock
         {
-            Text = $"Markup  ·  {sourceImage.PixelWidth} × {sourceImage.PixelHeight}",
+            Text = showDimensions
+                ? $"Preview  \u00B7  {sourceImage.PixelWidth} \u00D7 {sourceImage.PixelHeight}"
+                : "Preview",
             Foreground = ModalChromeBuilder.TextPrimary(false),
             FontSize = 12.5,
             FontWeight = FontWeights.SemiBold,
@@ -98,11 +112,12 @@ public sealed class ScreenshotEditorWindow : Window
         header.Children.Add(closeBtn);
         layout.Children.Add(header);
 
-        // Image + Markup Canvas
+        // Image + Markup Canvas (centered on clean dark stage when screenshot is small)
         var canvasBorder = new Border
         {
             CornerRadius = new CornerRadius(10),
             ClipToBounds = true,
+            MinHeight = 180,
             BorderBrush = ModalChromeBuilder.GlassCardRim(false),
             BorderThickness = new Thickness(1),
             Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x0E, 0x12)),
@@ -110,8 +125,12 @@ public sealed class ScreenshotEditorWindow : Window
         };
         layout.Children.Add(canvasBorder);
 
-        // Bottom Toolbar: Tools | Colors | Undo | Copy | Save
+        // Bottom Toolbar: 3-column Grid so Tools | Colors | Undo NEVER collide with Copy | Save on narrow screenshots
         var toolbar = new Grid { Margin = new Thickness(0, 12, 0, 0) };
+        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 16 });
+        toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
         var leftGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         leftGroup.Children.Add(_toolPanel);
 
@@ -133,7 +152,8 @@ public sealed class ScreenshotEditorWindow : Window
             Background = new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF))
         });
 
-        leftGroup.Children.Add(MakeToolIconButton(LucideIcons.Undo2, false, UndoLast));
+        leftGroup.Children.Add(MakeToolIconButton(LucideIcons.Undo2, false, UndoLast, "Undo"));
+        Grid.SetColumn(leftGroup, 0);
         toolbar.Children.Add(leftGroup);
 
         var rightGroup = new StackPanel
@@ -144,9 +164,10 @@ public sealed class ScreenshotEditorWindow : Window
         };
         var copyBtn = MakeActionBtn(LucideIcons.Copy, "Copy", false, ExecuteCopy);
         copyBtn.Margin = new Thickness(0, 0, 6, 0);
-        var saveBtn = MakeActionBtn(LucideIcons.Save, "Save", true, ExecuteSave);
+        var saveSplitBtn = MakeSaveSplitButton();
         rightGroup.Children.Add(copyBtn);
-        rightGroup.Children.Add(saveBtn);
+        rightGroup.Children.Add(saveSplitBtn);
+        Grid.SetColumn(rightGroup, 2);
         toolbar.Children.Add(rightGroup);
 
         layout.Children.Add(toolbar);
@@ -185,9 +206,15 @@ public sealed class ScreenshotEditorWindow : Window
                 ExecuteCopy();
                 e.Handled = true;
             }
-            else if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control)
+            else if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control && _activeTool == MarkupTool.SelectText && _ocrWordsDip.Count > 0)
             {
-                ExecuteSave();
+                RenderSelectedWordRange(0, _ocrWordsDip.Count - 1);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.S && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+            {
+                if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) ExecuteSaveAs();
+                else ExecuteSave();
                 e.Handled = true;
             }
         };
@@ -198,11 +225,12 @@ public sealed class ScreenshotEditorWindow : Window
     private void RebuildToolbars()
     {
         _toolPanel.Children.Clear();
-        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.PenLine, _activeTool == MarkupTool.Pen, () => SelectTool(MarkupTool.Pen)));
-        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.Highlighter, _activeTool == MarkupTool.Highlighter, () => SelectTool(MarkupTool.Highlighter)));
-        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.Square, _activeTool == MarkupTool.Box, () => SelectTool(MarkupTool.Box)));
-        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.ArrowUpRight, _activeTool == MarkupTool.Arrow, () => SelectTool(MarkupTool.Arrow)));
-        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.TypeIcon, _activeTool == MarkupTool.Text, () => SelectTool(MarkupTool.Text)));
+        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.TextCursor, _activeTool == MarkupTool.SelectText, () => SelectTool(MarkupTool.SelectText), "Select Text"));
+        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.PenLine, _activeTool == MarkupTool.Pen, () => SelectTool(MarkupTool.Pen), "Pen"));
+        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.Highlighter, _activeTool == MarkupTool.Highlighter, () => SelectTool(MarkupTool.Highlighter), "Highlighter"));
+        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.Square, _activeTool == MarkupTool.Box, () => SelectTool(MarkupTool.Box), "Box"));
+        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.ArrowUpRight, _activeTool == MarkupTool.Arrow, () => SelectTool(MarkupTool.Arrow), "Arrow"));
+        _toolPanel.Children.Add(MakeToolIconButton(LucideIcons.TypeIcon, _activeTool == MarkupTool.Text, () => SelectTool(MarkupTool.Text), "Add Text"));
 
         _colorPanel.Children.Clear();
         foreach (var col in Palette)
@@ -228,16 +256,22 @@ public sealed class ScreenshotEditorWindow : Window
     private void SelectTool(MarkupTool tool)
     {
         CommitActiveTextBox();
+        if (tool != MarkupTool.SelectText) ClearTextSelection();
         _activeTool = tool;
         if (tool == MarkupTool.Highlighter && _activeColor == Palette[0])
         {
             _activeColor = Palette[1]; // Default Yellow for highlighter
         }
-        _drawCanvas.Cursor = tool == MarkupTool.Text ? Cursors.IBeam : Cursors.Cross;
+        _drawCanvas.Cursor = tool switch
+        {
+            MarkupTool.SelectText => Cursors.Arrow,
+            MarkupTool.Text => Cursors.IBeam,
+            _ => Cursors.Cross
+        };
         RebuildToolbars();
     }
 
-    private static Border MakeToolIconButton(string lucidePath, bool isActive, Action onClick)
+    private static Border MakeToolIconButton(string lucidePath, bool isActive, Action onClick, string? tooltip = null)
     {
         var fg = isActive ? ModalChromeBuilder.AccentText(false) : ModalChromeBuilder.TextPrimary(false);
         var idle = isActive ? ModalChromeBuilder.AccentFill(false) : Brushes.Transparent;
@@ -251,6 +285,7 @@ public sealed class ScreenshotEditorWindow : Window
             Margin = new Thickness(2, 0, 2, 0),
             Background = idle,
             Cursor = Cursors.Hand,
+            ToolTip = tooltip,
             Child = LucideIcons.Create(lucidePath, 15, fg, 1.9)
         };
         btn.MouseEnter += (_, _) => btn.Background = hover;
@@ -294,6 +329,144 @@ public sealed class ScreenshotEditorWindow : Window
         return btn;
     }
 
+    private Border MakeSaveSplitButton()
+    {
+        var fg = ModalChromeBuilder.AccentText(false);
+        var idle = ModalChromeBuilder.AccentFill(false);
+        var hover = Brushes.White;
+
+        var splitHost = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        // Left half: instant Save
+        var leftRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var icon = LucideIcons.Create(LucideIcons.Save, 13, fg, 2.0);
+        icon.Margin = new Thickness(0, 0, 6, 0);
+        leftRow.Children.Add(icon);
+        leftRow.Children.Add(new TextBlock
+        {
+            Text = "Save",
+            Foreground = fg,
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var saveMain = new Border
+        {
+            CornerRadius = new CornerRadius(8, 0, 0, 8),
+            Padding = new Thickness(11, 6, 9, 6),
+            Background = idle,
+            Cursor = Cursors.Hand,
+            Child = leftRow
+        };
+        saveMain.MouseEnter += (_, _) => saveMain.Background = hover;
+        saveMain.MouseLeave += (_, _) => saveMain.Background = idle;
+        saveMain.MouseLeftButtonUp += (_, e) => { e.Handled = true; ExecuteSave(); };
+
+        // Thin divider between Save and dropdown arrow
+        var div = new Border
+        {
+            Width = 1,
+            Background = new SolidColorBrush(Color.FromArgb(0x28, 0x11, 0x11, 0x16))
+        };
+
+        // Right half: dropdown chevron (Save / Save as...)
+        var dropTrigger = new Border
+        {
+            CornerRadius = new CornerRadius(0, 8, 8, 0),
+            Padding = new Thickness(7, 6, 8, 6),
+            Background = idle,
+            Cursor = Cursors.Hand,
+            ToolTip = "Save options",
+            Child = LucideIcons.Create(LucideIcons.ChevronDown, 12, fg, 2.1)
+        };
+        dropTrigger.MouseEnter += (_, _) => dropTrigger.Background = hover;
+        dropTrigger.MouseLeave += (_, _) => dropTrigger.Background = idle;
+
+        var menuPopup = new System.Windows.Controls.Primitives.Popup
+        {
+            PlacementTarget = dropTrigger,
+            Placement = PlacementMode.Top,
+            VerticalOffset = -6,
+            HorizontalOffset = -92,
+            AllowsTransparency = true,
+            StaysOpen = false
+        };
+
+        var menuStack = new StackPanel();
+        menuStack.Children.Add(MakePopupMenuItem("Save", "Ctrl+S", () => { menuPopup.IsOpen = false; ExecuteSave(); }));
+        menuStack.Children.Add(MakePopupMenuItem("Save as\u2026", "Ctrl+Shift+S", () => { menuPopup.IsOpen = false; ExecuteSaveAs(); }));
+
+        menuPopup.Child = new Border
+        {
+            MinWidth = 148,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(4),
+            Background = new SolidColorBrush(Color.FromArgb(0xF2, 0x1B, 0x1B, 0x22)),
+            BorderBrush = ModalChromeBuilder.GlassRimBrush(false),
+            BorderThickness = new Thickness(1),
+            Child = menuStack
+        };
+
+        dropTrigger.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            menuPopup.IsOpen = !menuPopup.IsOpen;
+        };
+
+        splitHost.Children.Add(saveMain);
+        splitHost.Children.Add(div);
+        splitHost.Children.Add(dropTrigger);
+
+        return new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            ClipToBounds = true,
+            Child = splitHost
+        };
+    }
+
+    private static Border MakePopupMenuItem(string label, string shortcut, Action onClick)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        grid.Children.Add(new TextBlock
+        {
+            Text = label,
+            Foreground = ModalChromeBuilder.TextPrimary(false),
+            FontSize = 11.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var scTb = new TextBlock
+        {
+            Text = shortcut,
+            Foreground = ModalChromeBuilder.TextMuted(false),
+            FontSize = 9.5,
+            Margin = new Thickness(14, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(scTb, 1);
+        grid.Children.Add(scTb);
+
+        var item = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(9, 6, 9, 6),
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            Child = grid
+        };
+        var hover = ModalChromeBuilder.SurfaceHover(false);
+        item.MouseEnter += (_, _) => item.Background = hover;
+        item.MouseLeave += (_, _) => item.Background = Brushes.Transparent;
+        item.MouseLeftButtonUp += (_, e) => { e.Handled = true; onClick(); };
+        return item;
+    }
+
     private void OnCanvasDown(object sender, MouseButtonEventArgs e)
     {
         CommitActiveTextBox();
@@ -302,6 +475,16 @@ public sealed class ScreenshotEditorWindow : Window
         if (_activeTool == MarkupTool.Text)
         {
             SpawnTextInput(_startPt);
+            return;
+        }
+
+        if (_activeTool == MarkupTool.SelectText)
+        {
+            _isDrawing = true;
+            _drawCanvas.CaptureMouse();
+            _selAnchorIdx = HitTestOcrWord(_startPt, 6.0);
+            if (_selAnchorIdx >= 0) RenderSelectedWordRange(_selAnchorIdx, _selAnchorIdx);
+            else ClearTextSelection();
             return;
         }
 
@@ -336,8 +519,9 @@ public sealed class ScreenshotEditorWindow : Window
                     // Fallback freehand highlighter when dragging over non-text areas
                     _activePolyline = new Polyline
                     {
-                        Stroke = new SolidColorBrush(Color.FromArgb(0x70, _activeColor.R, _activeColor.G, _activeColor.B)),
-                        StrokeThickness = 18,
+                        Stroke = new SolidColorBrush(_activeColor),
+                        Opacity = 0.20,
+                        StrokeThickness = 12,
                         StrokeStartLineCap = PenLineCap.Round,
                         StrokeEndLineCap = PenLineCap.Round,
                         StrokeLineJoin = PenLineJoin.Round,
@@ -386,9 +570,28 @@ public sealed class ScreenshotEditorWindow : Window
 
         if (!_isDrawing)
         {
-            if (_activeTool == MarkupTool.Highlighter && _ocrWordsDip.Count > 0)
+            if (_activeTool == MarkupTool.SelectText && _ocrWordsDip.Count > 0)
+            {
+                _drawCanvas.Cursor = HasWordNear(pos, 6) ? Cursors.IBeam : Cursors.Arrow;
+            }
+            else if (_activeTool == MarkupTool.Highlighter && _ocrWordsDip.Count > 0)
             {
                 _drawCanvas.Cursor = HasWordNear(pos, 10) ? Cursors.IBeam : Cursors.Cross;
+            }
+            return;
+        }
+
+        if (_activeTool == MarkupTool.SelectText)
+        {
+            _drawCanvas.Cursor = Cursors.IBeam;
+            int hit = FindNearestOcrWord(pos);
+            if (_selAnchorIdx >= 0 && hit >= 0)
+            {
+                RenderSelectedWordRange(_selAnchorIdx, hit);
+            }
+            else if (_selAnchorIdx < 0)
+            {
+                RenderSelectedWordBox(new Rect(_startPt, pos));
             }
             return;
         }
@@ -449,44 +652,74 @@ public sealed class ScreenshotEditorWindow : Window
     {
         if (_activeHighlightGroup is null || _ocrWordsDip.Count == 0) return;
 
-        // Find reading-order start & end word indices (just like PDF viewer text selection)
         int idxA = FindClosestWordIndex(start);
         int idxB = FindClosestWordIndex(current);
         if (idxA < 0 || idxB < 0) return;
 
-        int lo = Math.Min(idxA, idxB);
-        int hi = Math.Max(idxA, idxB);
+        int lineA = _ocrWordsDip[idxA].LineIndex;
+        int lineB = _ocrWordsDip[idxB].LineIndex;
 
-        // Merge consecutive highlighted words on the same line into crisp seamless PDF highlight bars
-        var lineRects = new Dictionary<int, Rect>();
-        for (int i = lo; i <= hi; i++)
+        // Build full visual bounds per OCR line involved
+        int minLine = Math.Min(lineA, lineB);
+        int maxLine = Math.Max(lineA, lineB);
+        var fullLineRects = new Dictionary<int, Rect>();
+        foreach (var w in _ocrWordsDip)
         {
-            var w = _ocrWordsDip[i];
-            if (lineRects.TryGetValue(w.LineIndex, out var existing))
+            if (w.LineIndex < minLine || w.LineIndex > maxLine) continue;
+            if (fullLineRects.TryGetValue(w.LineIndex, out var existing))
             {
                 existing.Union(w.BoundsPx);
-                lineRects[w.LineIndex] = existing;
+                fullLineRects[w.LineIndex] = existing;
             }
             else
             {
-                lineRects[w.LineIndex] = w.BoundsPx;
+                fullLineRects[w.LineIndex] = w.BoundsPx;
+            }
+        }
+
+        var bars = new List<Rect>();
+        if (lineA == lineB)
+        {
+            if (fullLineRects.TryGetValue(lineA, out var lr))
+            {
+                double x1 = Math.Clamp(Math.Min(start.X, current.X), lr.Left, lr.Right);
+                double x2 = Math.Clamp(Math.Max(start.X, current.X), lr.Left, lr.Right);
+                double w = Math.Max(4, x2 - x1);
+                bars.Add(new Rect(x1, lr.Top, w, lr.Height));
+            }
+        }
+        else
+        {
+            bool forward = lineA < lineB;
+            int firstLine = forward ? lineA : lineB;
+            int lastLine = forward ? lineB : lineA;
+            double firstX = forward ? start.X : current.X;
+            double lastX = forward ? current.X : start.X;
+
+            foreach (var (lineIdx, lr) in fullLineRects.OrderBy(kv => kv.Key))
+            {
+                double x1 = lineIdx == firstLine ? Math.Clamp(firstX, lr.Left, lr.Right) : lr.Left;
+                double x2 = lineIdx == lastLine ? Math.Clamp(lastX, lr.Left, lr.Right) : lr.Right;
+                if (x2 - x1 < 2) continue;
+                bars.Add(new Rect(x1, lr.Top, x2 - x1, lr.Height));
             }
         }
 
         _activeHighlightGroup.Children.Clear();
-        var fill = new SolidColorBrush(Color.FromArgb(0x66, _activeColor.R, _activeColor.G, _activeColor.B));
-        foreach (var rect in lineRects.Values)
+        var fill = new SolidColorBrush(Color.FromArgb(0x30, _activeColor.R, _activeColor.G, _activeColor.B));
+        foreach (var rect in bars)
         {
+            double barH = Math.Max(4, rect.Height - 1);
             var bar = new Rectangle
             {
-                Width = rect.Width + 4,
-                Height = rect.Height + 2,
-                RadiusX = 3,
-                RadiusY = 3,
+                Width = rect.Width + 2,
+                Height = barH,
+                RadiusX = 2.5,
+                RadiusY = 2.5,
                 Fill = fill
             };
-            Canvas.SetLeft(bar, rect.X - 2);
-            Canvas.SetTop(bar, rect.Y - 1);
+            Canvas.SetLeft(bar, rect.X - 1);
+            Canvas.SetTop(bar, rect.Y + 0.5);
             _activeHighlightGroup.Children.Add(bar);
         }
     }
@@ -581,22 +814,149 @@ public sealed class ScreenshotEditorWindow : Window
     private BitmapSource FlattenResult()
     {
         CommitActiveTextBox();
-        int w = Math.Max(1, (int)Math.Round(_canvasHost.Width));
-        int h = Math.Max(1, (int)Math.Round(_canvasHost.Height));
-        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
-        _canvasHost.Measure(new Size(w, h));
-        _canvasHost.Arrange(new Rect(0, 0, w, h));
-        rtb.Render(_canvasHost);
-        rtb.Freeze();
-        return rtb;
+        var prevVis = _selectionOverlay.Visibility;
+        var prevClip = _canvasHost.Clip;
+        _selectionOverlay.Visibility = Visibility.Collapsed;
+        _canvasHost.Clip = null;
+        try
+        {
+            int w = Math.Max(1, (int)Math.Round(_canvasHost.Width));
+            int h = Math.Max(1, (int)Math.Round(_canvasHost.Height));
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            _canvasHost.Measure(new Size(w, h));
+            _canvasHost.Arrange(new Rect(0, 0, w, h));
+            rtb.Render(_canvasHost);
+            rtb.Freeze();
+            return rtb;
+        }
+        finally
+        {
+            _canvasHost.Clip = prevClip;
+            _selectionOverlay.Visibility = prevVis;
+        }
     }
 
     private void ExecuteCopy()
     {
+        if (!string.IsNullOrWhiteSpace(_selectedText))
+        {
+            try
+            {
+                Clipboard.SetText(_selectedText);
+                GlassToastWindow.ShowIfEnabled(_settings, _settings.Screenshot.Notification,
+                    "Text copied", _selectedText.Length > 48 ? _selectedText[..48] + "\u2026" : _selectedText);
+            }
+            catch { }
+            return;
+        }
+
         var result = FlattenResult();
         ScreenshotCaptureService.CopyToClipboard(result);
         GlassToastWindow.ShowIfEnabled(_settings, _settings.Screenshot.Notification, "Copied to clipboard");
         Close();
+    }
+
+    private int HitTestOcrWord(Point pt, double inflate)
+    {
+        for (int i = 0; i < _ocrWordsDip.Count; i++)
+        {
+            var r = _ocrWordsDip[i].BoundsPx;
+            r.Inflate(inflate, inflate);
+            if (r.Contains(pt)) return i;
+        }
+        return -1;
+    }
+
+    private int FindNearestOcrWord(Point pt)
+    {
+        int direct = HitTestOcrWord(pt, 8.0);
+        if (direct >= 0) return direct;
+        int best = -1;
+        double bestDist = double.MaxValue;
+        for (int i = 0; i < _ocrWordsDip.Count; i++)
+        {
+            var r = _ocrWordsDip[i].BoundsPx;
+            double cx = Math.Clamp(pt.X, r.Left, r.Right);
+            double cy = Math.Clamp(pt.Y, r.Top, r.Bottom);
+            double d = double.Hypot(pt.X - cx, pt.Y - cy);
+            if (d < bestDist) { bestDist = d; best = i; }
+        }
+        return bestDist <= 42.0 ? best : -1;
+    }
+
+    private void ClearTextSelection()
+    {
+        _selectionOverlay.Children.Clear();
+        _selectedText = string.Empty;
+        _selAnchorIdx = -1;
+    }
+
+    private void RenderSelectedWordRange(int a, int b)
+    {
+        int s = Math.Min(a, b), e = Math.Max(a, b);
+        var indices = new List<int>(e - s + 1);
+        for (int i = s; i <= e; i++) indices.Add(i);
+        RenderSelectedWordIndices(indices);
+    }
+
+    private void RenderSelectedWordBox(Rect box)
+    {
+        var indices = new List<int>();
+        for (int i = 0; i < _ocrWordsDip.Count; i++)
+        {
+            if (_ocrWordsDip[i].BoundsPx.IntersectsWith(box)) indices.Add(i);
+        }
+        RenderSelectedWordIndices(indices);
+    }
+
+    private void RenderSelectedWordIndices(List<int> indices)
+    {
+        _selectionOverlay.Children.Clear();
+        if (indices.Count == 0)
+        {
+            _selectedText = string.Empty;
+            return;
+        }
+
+        var fill = new SolidColorBrush(Color.FromArgb(0x5C, 0x3B, 0x82, 0xF6));
+        var sb = new StringBuilder();
+        int lastLine = -1;
+        var lineRects = new Dictionary<int, Rect>();
+
+        foreach (int i in indices)
+        {
+            var w = _ocrWordsDip[i];
+            if (lastLine >= 0) sb.Append(w.LineIndex != lastLine ? Environment.NewLine : " ");
+            sb.Append(w.Text);
+            lastLine = w.LineIndex;
+
+            if (lineRects.TryGetValue(w.LineIndex, out var existing))
+            {
+                existing.Union(w.BoundsPx);
+                lineRects[w.LineIndex] = existing;
+            }
+            else
+            {
+                lineRects[w.LineIndex] = w.BoundsPx;
+            }
+        }
+
+        foreach (var r in lineRects.Values)
+        {
+            var rect = new Rectangle
+            {
+                Width = r.Width + 4,
+                Height = r.Height + 3,
+                RadiusX = 3,
+                RadiusY = 3,
+                Fill = fill
+            };
+            Canvas.SetLeft(rect, r.X - 2);
+            Canvas.SetTop(rect, r.Y - 1.5);
+            _selectionOverlay.Children.Add(rect);
+        }
+
+        _selectedText = sb.ToString();
     }
 
     private void ExecuteSave()
@@ -605,7 +965,41 @@ public sealed class ScreenshotEditorWindow : Window
         string path = ScreenshotCaptureService.SaveAndCopy(result, _settings);
         string folderName = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(path) ?? "Captures");
         GlassToastWindow.ShowIfEnabled(_settings, _settings.Screenshot.Notification,
-            "Screenshot saved", $"Copied · {folderName}\\{System.IO.Path.GetFileName(path)}");
+            "Screenshot saved", $"Copied \u00B7 {folderName}\\{System.IO.Path.GetFileName(path)}");
+        Close();
+    }
+
+    private void ExecuteSaveAs()
+    {
+        var result = FlattenResult();
+        Directory.CreateDirectory(_settings.Screenshot.SaveLocation);
+
+        var dlg = new SaveFileDialog
+        {
+            Title = "Save Screenshot As",
+            InitialDirectory = _settings.Screenshot.SaveLocation,
+            FileName = $"WAT_{DateTime.Now:yyyyMMdd_HHmmss}.png",
+            Filter = "PNG Image (*.png)|*.png|JPEG Image (*.jpg)|*.jpg|Bitmap (*.bmp)|*.bmp",
+            DefaultExt = ".png"
+        };
+
+        if (dlg.ShowDialog(this) != true) return;
+
+        BitmapEncoder encoder = System.IO.Path.GetExtension(dlg.FileName).ToLowerInvariant() switch
+        {
+            ".jpg" or ".jpeg" => new JpegBitmapEncoder { QualityLevel = 92 },
+            ".bmp" => new BmpBitmapEncoder(),
+            _ => new PngBitmapEncoder()
+        };
+        encoder.Frames.Add(BitmapFrame.Create(result));
+        using (var fs = File.Create(dlg.FileName))
+        {
+            encoder.Save(fs);
+        }
+
+        ScreenshotCaptureService.CopyToClipboard(result);
+        GlassToastWindow.ShowIfEnabled(_settings, _settings.Screenshot.Notification,
+            "Screenshot saved", $"Copied \u00B7 {System.IO.Path.GetFileName(dlg.FileName)}");
         Close();
     }
 

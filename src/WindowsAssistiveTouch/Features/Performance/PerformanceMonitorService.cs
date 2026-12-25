@@ -2,10 +2,14 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace WindowsAssistiveTouch.Features.Performance;
 
-public sealed record TopAppInfo(string Name, double MemoryMb);
+public sealed record TopAppInfo(string Name, double MemoryMb, double UsagePercent, ImageSource? Icon);
 
 public sealed record PerformanceSnapshot(
     double CpuPercent,
@@ -52,6 +56,14 @@ public sealed class PerformanceMonitorService
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ExtractIconEx(string lpszFile, int nIconIndex, IntPtr[]? phiconLarge, IntPtr[]? phiconSmall, uint nIcons);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    private static readonly Dictionary<string, ImageSource?> IconCache = new(StringComparer.OrdinalIgnoreCase);
+
     public PerformanceMonitorService()
     {
         GetSystemTimes(out _prevIdle, out _prevKernel, out _prevUser);
@@ -79,7 +91,7 @@ public sealed class PerformanceMonitorService
             _ = RefreshPingAsync(string.IsNullOrWhiteSpace(pingHost) ? "1.1.1.1" : pingHost);
         }
 
-        IReadOnlyList<TopAppInfo> topApps = includeTopApps ? ReadTopApps() : [];
+        IReadOnlyList<TopAppInfo> topApps = includeTopApps ? ReadTopApps(ramTotal * 1024.0 * 1024.0 * 1024.0) : [];
 
         return new PerformanceSnapshot(
             cpu, ramPct, ramUsed, ramTotal,
@@ -183,9 +195,11 @@ public sealed class PerformanceMonitorService
         }
     }
 
-    private static IReadOnlyList<TopAppInfo> ReadTopApps()
+    private static IReadOnlyList<TopAppInfo> ReadTopApps(double totalRamBytes)
     {
-        var map = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var memMap = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var pathMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var p in Process.GetProcesses())
         {
             try
@@ -193,16 +207,68 @@ public sealed class PerformanceMonitorService
                 if (p.Id <= 4) continue;
                 long ws = p.WorkingSet64;
                 if (ws <= 0) continue;
-                map[p.ProcessName] = map.TryGetValue(p.ProcessName, out long cur) ? cur + ws : ws;
+                string name = p.ProcessName;
+                memMap[name] = memMap.TryGetValue(name, out long cur) ? cur + ws : ws;
+                if (!pathMap.ContainsKey(name) && !IconCache.ContainsKey(name))
+                {
+                    try
+                    {
+                        string? exe = p.MainModule?.FileName;
+                        if (!string.IsNullOrWhiteSpace(exe)) pathMap[name] = exe;
+                    }
+                    catch { }
+                }
             }
             catch { }
             finally { p.Dispose(); }
         }
 
-        return map
+        double denom = Math.Max(1.0, totalRamBytes);
+        return memMap
             .OrderByDescending(kv => kv.Value)
-            .Take(8)
-            .Select(kv => new TopAppInfo(kv.Key, kv.Value / (1024.0 * 1024.0)))
+            .Take(5)
+            .Select(kv =>
+            {
+                string name = kv.Key;
+                ImageSource? icon = GetCachedAppIcon(name, pathMap.GetValueOrDefault(name));
+                double pct = Math.Clamp((kv.Value / denom) * 100.0, 0.1, 99.9);
+                return new TopAppInfo(name, kv.Value / (1024.0 * 1024.0), pct, icon);
+            })
             .ToList();
+    }
+
+    private static ImageSource? GetCachedAppIcon(string processName, string? exePath)
+    {
+        if (IconCache.TryGetValue(processName, out var cached)) return cached;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+        {
+            IconCache[processName] = null;
+            return null;
+        }
+
+        ImageSource? result = null;
+        try
+        {
+            var small = new IntPtr[1];
+            uint count = ExtractIconEx(exePath, 0, null, small, 1);
+            if (count > 0 && small[0] != IntPtr.Zero)
+            {
+                try
+                {
+                    var src = Imaging.CreateBitmapSourceFromHIcon(
+                        small[0], Int32Rect.Empty, BitmapSizeOptions.FromWidthAndHeight(20, 20));
+                    src.Freeze();
+                    result = src;
+                }
+                finally
+                {
+                    DestroyIcon(small[0]);
+                }
+            }
+        }
+        catch { }
+
+        IconCache[processName] = result;
+        return result;
     }
 }

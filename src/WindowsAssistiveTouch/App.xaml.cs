@@ -115,6 +115,7 @@ public partial class App : Application
     private void ShowPopup()
     {
         if (_popupWindow is null || _orbWindow is null) return;
+        _modalRouter?.HideNonPiPModals();
         _popupWindow.ShowNearOrb(_orbWindow);
     }
 
