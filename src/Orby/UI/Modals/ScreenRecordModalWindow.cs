@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -20,9 +21,9 @@ public sealed class ScreenRecordModalWindow : GlassModalWindow
 {
     private static readonly (string Value, string Label)[] QualityOptions =
     [
-        ("Low", "Low"),
-        ("Medium", "Medium"),
-        ("High", "High")
+        ("Low", "Low · 18 fps"),
+        ("Medium", "Medium · 30 fps"),
+        ("High", "High · 60 fps")
     ];
 
     private readonly ScreenRecorderService _recorder = new();
@@ -36,6 +37,7 @@ public sealed class ScreenRecordModalWindow : GlassModalWindow
     private string? _pendingFocusKey;
     private TextBlock? _recLabelTb;
     private RecordingControlPillWindow? _stopPill;
+    private bool _isStopping;
 
     public ScreenRecordModalWindow(
         SettingsService settingsService,
@@ -196,6 +198,7 @@ public sealed class ScreenRecordModalWindow : GlassModalWindow
             onPicked: picked =>
             {
                 cfg.CompressionQuality = picked;
+                cfg.FpsMode = "Device Default";
                 SettingsService.Save();
                 if (KeyboardNavHelper.IsKeyboardMode) _pendingFocusKey = "quality";
                 Rebuild();
@@ -280,10 +283,12 @@ public sealed class ScreenRecordModalWindow : GlassModalWindow
 
     private async Task ToggleRecordAsync()
     {
+        if (_isStopping) return;
         if (!_recorder.IsRecording)
         {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
             Hide();
-            _recorder.Start(SettingsService.Current);
+            _recorder.Start(SettingsService.Current, hwnd);
             _onRecordingStateChanged(true);
 
             _stopPill = new RecordingControlPillWindow(SettingsService.Current, () => _ = ToggleRecordAsync());
@@ -294,19 +299,35 @@ public sealed class ScreenRecordModalWindow : GlassModalWindow
         }
         else
         {
-            _timer.Stop();
-            _stopPill?.Close();
-            _stopPill = null;
-            string? path = await _recorder.StopAsync();
-            _onRecordingStateChanged(false);
-            Rebuild();
-            if (!string.IsNullOrEmpty(path))
+            _isStopping = true;
+            try
             {
-                GlassToastWindow.ShowIfEnabled(
-                    SettingsService.Current,
-                    SettingsService.Current.ScreenRecord.Notification,
-                    "Recording saved",
-                    System.IO.Path.GetFileName(path));
+                _timer.Stop();
+                _stopPill?.Close();
+                _stopPill = null;
+                string? path = await _recorder.StopAsync();
+                _onRecordingStateChanged(false);
+                Rebuild();
+                if (!string.IsNullOrEmpty(path))
+                {
+                    GlassToastWindow.ShowIfEnabled(
+                        SettingsService.Current,
+                        SettingsService.Current.ScreenRecord.Notification,
+                        "Recording saved",
+                        System.IO.Path.GetFileName(path));
+                }
+                else if (!string.IsNullOrEmpty(_recorder.LastError))
+                {
+                    GlassToastWindow.ShowIfEnabled(
+                        SettingsService.Current,
+                        SettingsService.Current.ScreenRecord.Notification,
+                        "Recording failed",
+                        _recorder.LastError);
+                }
+            }
+            finally
+            {
+                _isStopping = false;
             }
         }
     }
